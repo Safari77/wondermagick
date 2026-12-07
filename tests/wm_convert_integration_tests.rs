@@ -1306,3 +1306,115 @@ fn test_document_pipeline_perspective_and_multipage_pdf_cli() {
     let pdf_help = String::from_utf8_lossy(&list_pdf.stdout);
     assert!(pdf_help.contains("pdf:page-size") && pdf_help.contains("pdf:compression"));
 }
+
+#[test]
+fn test_nonplanar_dewarp_modes_and_debug_overlay_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. V-folded sheet with a dark crease shadow in the middle on a colored desk
+    let folded_path = dir.path().join("folded.png");
+    let mut folded = image::RgbImage::from_pixel(180, 140, image::Rgb([40, 55, 70]));
+    for x in 20..=160 {
+        let dist = ((x as f64) - 90.0).abs() / 70.0;
+        let v_shift = 20.0 * (1.0 - dist);
+        let y_top = (20.0 + v_shift).round() as u32;
+        let y_bot = (100.0 + v_shift).round() as u32;
+        let shade = (242.0 - 95.0 * (-((x as f64 - 90.0) / 14.0).powi(2)).exp()).round() as u8;
+        for y in y_top..=y_bot {
+            folded.put_pixel(x, y, image::Rgb([shade, shade, shade]));
+        }
+    }
+    folded.save(&folded_path).expect("save folded.png");
+
+    // Auto mode detects fold + de-shadow flattens the crease shadow + fills output cleanly
+    let flat_out = dir.path().join("unfolded.png");
+    let res = Command::new(binary)
+        .args([
+            folded_path.to_str().unwrap(),
+            "-dewarp",
+            "auto,de-shadow",
+            flat_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("dewarp auto,de-shadow failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let flat = image::open(&flat_out).expect("open unfolded.png").to_rgb8();
+    assert!(flat.width() >= 134 && flat.height() >= 72);
+    let mid = flat.get_pixel(flat.width() / 2, flat.height() / 2).0;
+    assert!(mid[0] > 200, "de-shadow should brighten fold shadow, got {:?}", mid);
+
+    // 2. Debug overlay preserves source dimensions and renders colored geometry lines
+    let dbg_out = dir.path().join("debug_overlay.png");
+    let res_dbg = Command::new(binary)
+        .args([
+            folded_path.to_str().unwrap(),
+            "-dewarp",
+            "fold,debug=overlay",
+            dbg_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("dewarp debug overlay failed");
+    assert!(res_dbg.status.success(), "stderr: {}", String::from_utf8_lossy(&res_dbg.stderr));
+    let dbg = image::open(&dbg_out).expect("open debug_overlay.png");
+    assert_eq!((dbg.width(), dbg.height()), (180, 140));
+
+    // 3. Tightly cropped open book page with curved text lines (no desk border) -> auto falls back to book mode
+    let book_path = dir.path().join("book.png");
+    let mut book = image::RgbImage::from_pixel(200, 140, image::Rgb([245, 245, 245]));
+    for &base_y in &[30.0f64, 60.0, 90.0, 115.0] {
+        for x_word in (18..182).step_by(12) {
+            let u = x_word as f64 / 200.0;
+            let bow = 14.0 * (std::f64::consts::PI * u).sin();
+            let cy = (base_y + bow).round() as u32;
+            for dy in 0..4 {
+                for dx in 0..7 {
+                    book.put_pixel(
+                        (x_word + dx).min(199),
+                        (cy + dy).min(139),
+                        image::Rgb([15, 15, 15]),
+                    );
+                }
+            }
+        }
+    }
+    book.save(&book_path).expect("save book.png");
+
+    let book_out = dir.path().join("book_flat.png");
+    let res_book = Command::new(binary)
+        .args([book_path.to_str().unwrap(), "-dewarp", "auto", book_out.to_str().unwrap()])
+        .output()
+        .expect("dewarp book auto fallback failed");
+    assert!(res_book.status.success(), "stderr: {}", String::from_utf8_lossy(&res_book.stderr));
+    let book_flat = image::open(&book_out).expect("open book_flat.png");
+    assert!(book_flat.width() >= 200 && book_flat.height() == 140);
+
+    // 4. Mesh mode with explicit aspect=a4 chained into PDF export
+    let pdf_out = dir.path().join("dewarped_a4.pdf");
+    let res_mesh = Command::new(binary)
+        .args([
+            folded_path.to_str().unwrap(),
+            "-dewarp",
+            "mesh,aspect=a4,de-shadow",
+            "-define",
+            "pdf:page-size=a4",
+            pdf_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("dewarp mesh -> pdf failed");
+    assert!(res_mesh.status.success(), "stderr: {}", String::from_utf8_lossy(&res_mesh.stderr));
+    let pdf_bytes = std::fs::read(&pdf_out).expect("read dewarped_a4.pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
+
+    // 5. -list dewarp reports all modes
+    let list = Command::new(binary).args(["-list", "dewarp"]).output().unwrap();
+    assert!(list.status.success());
+    let out = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        out.contains("contour")
+            && out.contains("fold")
+            && out.contains("book")
+            && out.contains("mesh")
+    );
+}

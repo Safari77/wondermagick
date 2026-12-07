@@ -23,9 +23,9 @@ use crate::{
     operations::{
         AlphaConfig, AlphaMethod, AppendConfig, AppendDirection, Bm3dConfig, Bm3dDebConfig,
         BorderConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod,
-        CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig,
-        ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, LutConfig, MaskShapeConfig,
-        ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
+        CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DewarpConfig,
+        DissolveConfig, ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, LutConfig,
+        MaskShapeConfig, ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
         NormalizeBackgroundConfig, OpaqueConfig, Operation, PerspectiveConfig, PhansalkarConfig,
         ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
         RoundCornersConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SmartCropConfig,
@@ -812,6 +812,15 @@ impl ExecutionPlan {
                 let mut config = PerspectiveConfig::parse_arg(s)?;
                 config.background = self.modifiers.background.unwrap_or(Color::WHITE);
                 self.add_operation(Operation::Perspective(config));
+            }
+            Arg::Dewarp => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for dewarp"))?;
+                let mut config = DewarpConfig::parse_arg(s)?;
+                config.background = self.modifiers.background.unwrap_or(Color::WHITE);
+                self.add_operation(Operation::Dewarp(config));
             }
         };
 

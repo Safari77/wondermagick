@@ -155,6 +155,7 @@ pub enum Arg {
     MaskShape,
     Lut,
     Perspective,
+    Dewarp,
 }
 
 impl Arg {
@@ -263,6 +264,7 @@ impl Arg {
             Arg::MaskShape => true,
             Arg::Lut => true,
             Arg::Perspective => true,
+            Arg::Dewarp => true,
         }
     }
 
@@ -498,6 +500,9 @@ impl Arg {
             }
             Arg::Perspective => {
                 "perspective dewarp / projective homography (auto[,margin=px] | 8 quad coords TL,TR,BR,BL | 16 src->dst coords[,size=WxH][,interp=bicubic|bilinear|nearest])"
+            }
+            Arg::Dewarp => {
+                "non-planar document reconstruction (auto|contour|fold|book|mesh[,size=WxH][,aspect=a4|letter|W:H][,interp=...][,grid=32][,margin=px][,de-shadow][,debug=overlay])"
             }
         }
     }

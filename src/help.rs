@@ -219,9 +219,24 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("  pdf:title        PDF document title");
             println!("  pdf:author       PDF document author");
         }
+        Some("dewarp") => {
+            println!("Non-planar -dewarp modes:");
+            println!("  auto     smart cascade (contour/fold/mesh with book textline fallback)");
+            println!("  contour  curved paper silhouette + arc-length Coons patch");
+            println!("  fold     sharp fold/crease detection + piecewise arc-length panels");
+            println!(
+                "  book     Wolf-Jolion text-line baseline tracing + 3D cubic/arc-length flatten"
+            );
+            println!(
+                "  mesh     unified boundary + interior text-line regularized mesh (crumpled)"
+            );
+            println!(
+                "Options: size=WxH, aspect=auto|a4|letter|legal|W:H, interp=bicubic|bilinear|nearest, grid=4..128, margin=px, de-shadow, debug=overlay"
+            );
+        }
         _ => {
             println!(
-                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf"
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf, dewarp"
             );
         }
     }

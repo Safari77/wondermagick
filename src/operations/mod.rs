@@ -73,6 +73,8 @@ mod lut;
 pub use lut::LutConfig;
 mod perspective;
 pub use perspective::PerspectiveConfig;
+mod dewarp;
+pub use dewarp::DewarpConfig;
 
 use crate::{
     arg_parsers::{
@@ -149,6 +151,7 @@ pub enum Operation {
     MaskShape(MaskShapeConfig),
     Lut(LutConfig),
     Perspective(PerspectiveConfig),
+    Dewarp(DewarpConfig),
 }
 
 impl Operation {
@@ -224,6 +227,7 @@ impl Operation {
             Operation::MaskShape(config) => mask::mask_shape(image, config),
             Operation::Lut(config) => lut::apply_lut(image, config),
             Operation::Perspective(config) => perspective::perspective(image, config),
+            Operation::Dewarp(config) => dewarp::dewarp(image, config),
         }
     }
 
@@ -321,6 +325,9 @@ impl Operation {
             MaskShape(_) => (),
             Lut(_) => (),
             Perspective(cfg) => {
+                cfg.background = mods.background.unwrap_or(crate::arg_parsers::Color::WHITE);
+            }
+            Dewarp(cfg) => {
                 cfg.background = mods.background.unwrap_or(crate::arg_parsers::Color::WHITE);
             }
         }
