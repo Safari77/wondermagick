@@ -5,13 +5,21 @@ use image::{Delay, Frame, Rgba, RgbaImage};
 
 use crate::{error::MagickError, image::Image, plan::Modifiers, wm_try};
 
+fn gif_speed(modifiers: &Modifiers) -> Result<i32, MagickError> {
+    match modifiers.define_u8("gif:speed")? {
+        Some(s) if (1..=30).contains(&s) => Ok(i32::from(s)),
+        Some(s) => Err(crate::wm_err!("gif:speed must be in 1..=30, got {s}")),
+        None => Ok(10),
+    }
+}
+
 pub fn encode<W: Write>(
     image: &Image,
     writer: &mut W,
-    _modifiers: &Modifiers,
+    modifiers: &Modifiers,
 ) -> Result<(), MagickError> {
     // speed needs to be set manually due to https://github.com/image-rs/image/issues/2506
-    let encoder = GifEncoder::new_with_speed(writer, 10);
+    let encoder = GifEncoder::new_with_speed(writer, gif_speed(modifiers)?);
     wm_try!(image.pixels.write_with_encoder(encoder));
     Ok(())
 }
@@ -22,7 +30,7 @@ pub fn encode_sequence<W: Write>(
     writer: &mut W,
     modifiers: &Modifiers,
 ) -> Result<(), MagickError> {
-    let mut encoder = GifEncoder::new_with_speed(writer, 10);
+    let mut encoder = GifEncoder::new_with_speed(writer, gif_speed(modifiers)?);
     let repeat = match modifiers
         .loop_count
         .or_else(|| images.first().and_then(|i| i.animation.loop_count))

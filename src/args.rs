@@ -133,6 +133,13 @@ pub enum Arg {
     Coalesce,
     Deconstruct,
     Layers,
+    Depth,
+    Interlace,
+    SamplingFactor,
+    Density,
+    Units,
+    Define,
+    List,
 }
 
 impl Arg {
@@ -219,6 +226,13 @@ impl Arg {
             Arg::Coalesce => false,
             Arg::Deconstruct => false,
             Arg::Layers => true,
+            Arg::Depth => true,
+            Arg::Interlace => true,
+            Arg::SamplingFactor => true,
+            Arg::Density => true,
+            Arg::Units => true,
+            Arg::Define => true,
+            Arg::List => true,
         }
     }
 
@@ -398,6 +412,23 @@ impl Arg {
             }
             Arg::Layers => {
                 "optimize or compare image layers (coalesce, optimize, optimize-transparency, flatten, merge, remove-dups)"
+            }
+            Arg::Depth => "output channel bit depth (8, 16, or 32)",
+            Arg::Interlace => {
+                "type of image interlacing scheme (None, Line, Plane, Partition, JPEG, PNG, GIF)"
+            }
+            Arg::SamplingFactor => {
+                "JPEG chroma subsampling factor (4:4:4, 4:2:2, 4:2:0, 1x1, 2x1, 2x2)"
+            }
+            Arg::Density => "horizontal and vertical resolution density (e.g. 300 or 300x300)",
+            Arg::Units => {
+                "units of image resolution (Undefined, PixelsPerInch, PixelsPerCentimeter)"
+            }
+            Arg::Define => {
+                "define format-specific encoder option (e.g. webp:lossless=true, webp:method=6, avif:speed=6, jpeg:optimize-coding=true, png:compression-level=9, gif:speed=1; +define key removes)"
+            }
+            Arg::List => {
+                "print a list of supported option arguments (format, filter, compose, gravity, intent, alpha)"
             }
         }
     }

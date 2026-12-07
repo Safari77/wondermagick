@@ -6,14 +6,173 @@ use strum::VariantArray;
 use crate::args::Arg;
 
 pub fn maybe_print_help_and_exit(bin_name: &str) {
-    match std::env::args_os().nth(1) {
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
         None => print_help_and_exit(bin_name),
         Some(arg) => {
             if arg.as_os_str() == OsStr::new("--help") || arg.as_os_str() == OsStr::new("-help") {
-                print_help_and_exit(bin_name)
+                print_help_and_exit(bin_name);
+            }
+            if arg.as_os_str() == OsStr::new("-list") {
+                let topic = args.next().map(|s| s.to_string_lossy().into_owned());
+                print_list_and_exit(topic.as_deref());
             }
         }
     }
+}
+
+fn print_list_and_exit(topic: Option<&str>) -> ! {
+    match topic.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("format" | "formats") => {
+            println!("   Format  Mode  Description");
+            println!("----------------------------------------------------------");
+            #[cfg(feature = "avif")]
+            println!("     AVIF  rw-   AV1 Image File Format");
+            #[cfg(feature = "png")]
+            println!("     APNG  rw+   Animated Portable Network Graphics");
+            #[cfg(feature = "bmp")]
+            println!("      BMP  rw-   Microsoft Windows Bitmap");
+            #[cfg(feature = "exr")]
+            println!("      EXR  rw-   High Dynamic-Range (OpenEXR)");
+            #[cfg(feature = "ff")]
+            println!("       FF  rw-   Farbfeld");
+            #[cfg(feature = "gif")]
+            println!("      GIF  rw+   CompuServe Graphics Interchange Format");
+            #[cfg(feature = "hdr")]
+            println!("      HDR  rw-   Radiance RGBE");
+            #[cfg(feature = "ico")]
+            println!("      ICO  rw-   Microsoft Icon");
+            #[cfg(feature = "jpeg")]
+            println!("     JPEG  rw-   Joint Photographic Experts Group JFIF");
+            #[cfg(feature = "jpeg2000")]
+            println!("      JP2  r--   JPEG-2000 Code Stream / JP2");
+            #[cfg(feature = "png")]
+            println!("      PNG  rw-   Portable Network Graphics");
+            #[cfg(feature = "pnm")]
+            println!("      PNM  rw-   Portable Anymap (PBM/PGM/PPM/PAM)");
+            #[cfg(feature = "qoi")]
+            println!("      QOI  rw-   Quite OK Image");
+            #[cfg(feature = "tga")]
+            println!("      TGA  rw-   Truevision Targa");
+            #[cfg(feature = "tiff")]
+            println!("     TIFF  rw+   Tagged Image File Format (multi-page)");
+            #[cfg(feature = "webp")]
+            println!("     WEBP  rw+   Weppy Image Format (still & animated)");
+        }
+        Some("filter" | "filters") => {
+            for f in [
+                "Bartlett",
+                "Blackman",
+                "Bohman",
+                "Box",
+                "Catrom",
+                "Cosine",
+                "Cubic",
+                "Gaussian",
+                "Hamming",
+                "Hann",
+                "Hermite",
+                "Jinc",
+                "Kaiser",
+                "Lagrange",
+                "Lanczos",
+                "Lanczos2",
+                "Lanczos2Sharp",
+                "LanczosRadius",
+                "LanczosSharp",
+                "Mitchell",
+                "Parzen",
+                "Point",
+                "Quadratic",
+                "Robidoux",
+                "RobidouxSharp",
+                "Sinc",
+                "SincFast",
+                "Spline",
+                "Triangle",
+                "Welch",
+            ] {
+                println!("{f}");
+            }
+        }
+        Some("compose") => {
+            for c in [
+                "Over",
+                "Src",
+                "Dst",
+                "SrcIn",
+                "SrcOut",
+                "SrcAtop",
+                "DstOver",
+                "DstIn",
+                "DstOut",
+                "DstAtop",
+                "Xor",
+                "Clear",
+                "Multiply",
+                "Screen",
+                "Overlay",
+                "Darken",
+                "Lighten",
+                "ColorDodge",
+                "ColorBurn",
+                "HardLight",
+                "SoftLight",
+                "Difference",
+                "Exclusion",
+                "Plus",
+                "Minus",
+                "Divide",
+                "Dissolve",
+                "CopyOpacity",
+            ] {
+                println!("{c}");
+            }
+        }
+        Some("gravity") => {
+            for g in [
+                "NorthWest",
+                "North",
+                "NorthEast",
+                "West",
+                "Center",
+                "East",
+                "SouthWest",
+                "South",
+                "SouthEast",
+            ] {
+                println!("{g}");
+            }
+        }
+        Some("intent") => {
+            for i in ["Perceptual", "Relative", "Saturation", "Absolute"] {
+                println!("{i}");
+            }
+        }
+        Some("alpha") => {
+            for a in [
+                "On",
+                "Off",
+                "Opaque",
+                "Transparent",
+                "Set",
+                "Remove",
+                "Background",
+                "Extract",
+                "Copy",
+                "Shape",
+                "Negate",
+                "Premultiply",
+                "Unpremultiply",
+            ] {
+                println!("{a}");
+            }
+        }
+        _ => {
+            println!("Available -list categories: format, filter, compose, gravity, intent, alpha");
+        }
+    }
+    std::process::exit(0);
 }
 
 fn print_help_and_exit(bin_name: &str) -> ! {

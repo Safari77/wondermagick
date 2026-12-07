@@ -8,7 +8,10 @@ use image::ImageFormat;
 
 use crate::{
     arg_parsers::{FileFormat, Location},
-    encoders::{self, common::optimize_pixel_format},
+    encoders::{
+        self,
+        common::{apply_bit_depth, optimize_pixel_format},
+    },
     error::MagickError,
     image::Image,
     plan::Modifiers,
@@ -23,7 +26,7 @@ pub fn supports_multi_frame_output(
     explicit: Option<FileFormat>,
 ) -> bool {
     match explicit {
-        Some(FileFormat::IgnoreFile) => false,
+        Some(FileFormat::IgnoreFile) | Some(FileFormat::Jpeg2000) => false,
         Some(FileFormat::Apng) => true,
         Some(FileFormat::Format(fmt)) => {
             matches!(fmt, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Tiff)
@@ -145,6 +148,9 @@ pub fn encode(
         // no-op, return immediately
         Some(FileFormat::IgnoreFile) => return Ok(()),
         Some(FileFormat::Apng) => Some(ImageFormat::Png),
+        Some(FileFormat::Jpeg2000) => {
+            return Err(wm_err!("JPEG 2000 encoding is not supported (decoding only)"));
+        }
         Some(FileFormat::Format(fmt)) => Some(fmt),
         None => None,
     };
@@ -265,7 +271,10 @@ fn encode_inner(
         ImageFormat::Tiff => encoders::tiff::encode(image, &mut writer, modifiers)?,
         // TODO: set the metadata generically on all the abstract formats.
         // Requires https://github.com/image-rs/image/pull/2554 or equivalent.
-        _ => wm_try!(optimize_pixel_format(&image.pixels).write_to(&mut writer, format)),
+        _ => {
+            let depth_adjusted = apply_bit_depth(&image.pixels, modifiers.depth);
+            wm_try!(optimize_pixel_format(&depth_adjusted).write_to(&mut writer, format))
+        }
     }
 
     finalize_output_tempfile(writer, temp_path, location)

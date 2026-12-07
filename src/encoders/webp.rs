@@ -3,7 +3,90 @@ use std::io::Write;
 use crate::encoders::common::to_8bit_rgb_maybe_a;
 use crate::{error::MagickError, image::Image, plan::Modifiers, wm_err, wm_try};
 use image::DynamicImage;
-use webpx::{EncoderConfig, Unstoppable};
+use webpx::{EncoderConfig, Preset, Unstoppable};
+
+fn build_webp_config(modifiers: &Modifiers) -> Result<EncoderConfig, MagickError> {
+    // imagemagick signals that the image should be lossless with quality=100 or -define webp:lossless=true
+    let lossless =
+        modifiers.define_bool("webp:lossless")?.unwrap_or(modifiers.quality == Some(100.0));
+    let quality = modifiers.quality.unwrap_or(75.0).clamp(0.0, 100.0) as f32;
+
+    let mut config = EncoderConfig::new().quality(quality).lossless(lossless);
+
+    if let Some(preset_str) = modifiers.define_str("webp:preset") {
+        let preset = match preset_str.to_ascii_lowercase().as_str() {
+            "default" => Preset::Default,
+            "picture" => Preset::Picture,
+            "photo" => Preset::Photo,
+            "drawing" => Preset::Drawing,
+            "icon" => Preset::Icon,
+            "text" => Preset::Text,
+            other => {
+                return Err(wm_err!(
+                    "unsupported webp:preset `{other}` (expected: default, picture, photo, drawing, icon, text)"
+                ));
+            }
+        };
+        config = config.preset(preset);
+    }
+
+    if let Some(method) = modifiers.define_u8("webp:method")? {
+        if method > 6 {
+            return Err(wm_err!("webp:method must be in 0..=6, got {method}"));
+        }
+        config = config.method(method);
+    }
+
+    if let Some(nl) = modifiers.define_u8("webp:near-lossless")? {
+        if nl > 100 {
+            return Err(wm_err!("webp:near-lossless must be in 0..=100, got {nl}"));
+        }
+        config = config.near_lossless(nl);
+    }
+
+    if let Some(aq) = modifiers.define_u8("webp:alpha-quality")? {
+        if aq > 100 {
+            return Err(wm_err!("webp:alpha-quality must be in 0..=100, got {aq}"));
+        }
+        config = config.alpha_quality(aq);
+    }
+
+    if let Some(exact) = modifiers.define_bool("webp:exact")? {
+        config = config.exact(exact);
+    }
+
+    if let Some(sharp) = modifiers.define_bool("webp:sharp-yuv")? {
+        config = config.sharp_yuv(sharp);
+    }
+
+    if let Some(size) = modifiers.define_usize("webp:target-size")? {
+        config = config.target_size(size as u32);
+    }
+
+    if let Some(psnr) = modifiers.define_f32("webp:target-psnr")? {
+        config = config.target_psnr(psnr);
+    }
+
+    if let Some(sns) = modifiers.define_u8("webp:sns-strength")? {
+        if sns > 100 {
+            return Err(wm_err!("webp:sns-strength must be in 0..=100, got {sns}"));
+        }
+        config = config.sns_strength(sns);
+    }
+
+    if let Some(fs) = modifiers.define_u8("webp:filter-strength")? {
+        if fs > 100 {
+            return Err(wm_err!("webp:filter-strength must be in 0..=100, got {fs}"));
+        }
+        config = config.filter_strength(fs);
+    }
+
+    if let Some(lm) = modifiers.define_bool("webp:low-memory")? {
+        config = config.low_memory(lm);
+    }
+
+    Ok(config)
+}
 
 pub fn encode<W: Write>(
     image: &Image,
@@ -12,12 +95,7 @@ pub fn encode<W: Write>(
 ) -> Result<(), MagickError> {
     // Convert the image to Rgb(a)8, because those are the only formats the encoder supports
     let pixels = to_8bit_rgb_maybe_a(&image.pixels);
-    // imagemagick signals that the image should be lossless with quality=100
-    let lossless = modifiers.quality == Some(100.0);
-    // default quality is not documented, was determined experimentally
-    let quality = modifiers.quality.unwrap_or(75.0) as f32;
-
-    let mut config = EncoderConfig::new().quality(quality).lossless(lossless);
+    let mut config = build_webp_config(modifiers)?;
     if let Some(icc) = image.icc.clone() {
         config = config.icc_profile(icc);
     }
@@ -107,8 +185,7 @@ pub fn encode_sequence<W: Write>(
         return encode(&images[0], writer, modifiers);
     }
 
-    let lossless = modifiers.quality == Some(100.0);
-    let quality = modifiers.quality.unwrap_or(75.0) as f32;
+    let base_cfg = build_webp_config(modifiers)?;
     let max_w = images.iter().map(|i| i.pixels.width()).max().unwrap_or(1).max(1);
     let max_h = images.iter().map(|i| i.pixels.height()).max().unwrap_or(1).max(1);
     if max_w > 0x0100_0000 || max_h > 0x0100_0000 {
@@ -132,7 +209,7 @@ pub fn encode_sequence<W: Write>(
             image::imageops::replace(&mut c, &rgba, 0, 0);
             c
         };
-        let cfg = EncoderConfig::new().quality(quality).lossless(lossless);
+        let cfg = base_cfg.clone();
         let frame_webp = cfg
             .encode_rgba(canvas.as_raw(), max_w, max_h, Unstoppable)
             .map_err(|e| wm_err!("WebP animation frame encoding failed: {e:?}"))?;

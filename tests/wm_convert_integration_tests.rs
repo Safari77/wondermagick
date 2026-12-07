@@ -737,3 +737,123 @@ fn test_animated_multipage_and_frame_selection_cli() {
     assert!(std::path::Path::new(&split1).exists());
     assert!(std::path::Path::new(&split2).exists());
 }
+
+#[test]
+fn test_encoder_controls_and_list_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let prog_jpg = format!("{}/progressive_444.jpg", tmp_dir);
+    let png16 = format!("{}/depth16_phys.png", tmp_dir);
+    let webp_out = format!("{}/tuned.webp", tmp_dir);
+    let avif_out = format!("{}/tuned.avif", tmp_dir);
+    let gif_out = format!("{}/tuned.gif", tmp_dir);
+    for p in [&prog_jpg, &png16, &webp_out, &avif_out, &gif_out] {
+        let _ = fs::remove_file(p);
+    }
+
+    // 1. Progressive JPEG + 4:4:4 sampling + Huffman optimize + 300 DPI
+    let jpg = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-interlace",
+            "Plane",
+            "-sampling-factor",
+            "4:4:4",
+            "-density",
+            "300",
+            "-units",
+            "PixelsPerInch",
+            "-define",
+            "jpeg:optimize-coding=true",
+            "-quality",
+            "85",
+            &prog_jpg,
+        ])
+        .output()
+        .expect("progressive jpeg failed");
+    assert!(jpg.status.success(), "stderr: {}", String::from_utf8_lossy(&jpg.stderr));
+    let jpg_bytes = fs::read(&prog_jpg).unwrap();
+    // SOF2 marker (0xFF 0xC2) proves progressive JPEG encoding.
+    assert!(
+        jpg_bytes.windows(2).any(|w| w == [0xFF, 0xC2]),
+        "expected progressive JPEG SOF2 marker (0xFF 0xC2)"
+    );
+
+    // 2. Explicit 16-bit PNG + pHYs density chunk + compression defines
+    let png = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-depth",
+            "16",
+            "-density",
+            "300x300",
+            "-units",
+            "PixelsPerInch",
+            "-define",
+            "png:compression-level=9",
+            "-define",
+            "png:compression-filter=paeth",
+            &png16,
+        ])
+        .output()
+        .expect("16-bit png failed");
+    assert!(png.status.success(), "stderr: {}", String::from_utf8_lossy(&png.stderr));
+    let png_bytes = fs::read(&png16).unwrap();
+    // PNG IHDR bit depth is at byte offset 24 (8 sig + 4 len + 4 "IHDR" + 4 w + 4 h).
+    assert_eq!(png_bytes[24], 16, "expected 16-bit PNG IHDR bit depth");
+    assert!(png_bytes.windows(4).any(|w| w == b"pHYs"), "expected PNG pHYs density chunk");
+
+    // 3. WebP tuned with -define knobs (lossless, method, sharp-yuv, preset)
+    let webp = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-define",
+            "webp:lossless=true",
+            "-define",
+            "webp:method=4",
+            "-define",
+            "webp:preset=picture",
+            "-define",
+            "webp:exact=true",
+            &webp_out,
+        ])
+        .output()
+        .expect("tuned webp failed");
+    assert!(webp.status.success(), "stderr: {}", String::from_utf8_lossy(&webp.stderr));
+    assert!(fs::metadata(&webp_out).unwrap().len() > 0);
+
+    // 4. AVIF tuned with -define avif:speed + avif:colorspace + avif:threads
+    let avif = Command::new(binary)
+        .args([
+            "canvas:size:16x16,solid,#3388cc",
+            "-quality",
+            "70",
+            "-define",
+            "avif:speed=10",
+            "-define",
+            "avif:colorspace=srgb",
+            "-define",
+            "avif:threads=2",
+            &avif_out,
+        ])
+        .output()
+        .expect("tuned avif failed");
+    assert!(avif.status.success(), "stderr: {}", String::from_utf8_lossy(&avif.stderr));
+    assert!(fs::metadata(&avif_out).unwrap().len() > 0);
+
+    // 5. GIF tuned with -define gif:speed
+    let gif = Command::new(binary)
+        .args(["./tests/sample.png", "-define", "gif:speed=5", &gif_out])
+        .output()
+        .expect("tuned gif failed");
+    assert!(gif.status.success(), "stderr: {}", String::from_utf8_lossy(&gif.stderr));
+    assert!(fs::metadata(&gif_out).unwrap().len() > 0);
+
+    // 6. -list format reports JP2, APNG, AVIF, WEBP, etc.
+    let list = Command::new(binary).args(["-list", "format"]).output().expect("-list failed");
+    assert!(list.status.success());
+    let list_out = String::from_utf8_lossy(&list.stdout);
+    assert!(list_out.contains("JP2") && list_out.contains("APNG") && list_out.contains("WEBP"));
+}

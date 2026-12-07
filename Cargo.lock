@@ -768,8 +768,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e5e5f2b3de970707fc22fd956d8f44211602939d5e4588603afa919cb7b3740"
 dependencies = [
  "fearless_simd",
- "image",
- "moxcms 0.8.1",
 ]
 
 [[package]]

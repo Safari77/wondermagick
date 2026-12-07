@@ -4,23 +4,122 @@ use std::io::Write;
 use image::DynamicImage;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 
-use crate::encoders::common::{optimize_pixel_format_and_precision, write_metadata};
+use crate::arg_parsers::{BitDepth, Density, DensityUnits};
+use crate::encoders::common::{
+    apply_bit_depth, optimize_pixel_format, optimize_pixel_format_and_precision, write_metadata,
+};
 use crate::plan::Modifiers;
 use crate::wm_err;
 use crate::{error::MagickError, image::Image, wm_try};
+
+fn resolve_png_compression(
+    modifiers: &Modifiers,
+) -> Result<(CompressionType, FilterType), MagickError> {
+    let (mut compression, mut filter) = quality_to_compression_parameters(modifiers.quality)?;
+
+    if let Some(level) = modifiers.define_u8("png:compression-level")? {
+        if level > 9 {
+            return Err(wm_err!("png:compression-level must be in 0..=9, got {level}"));
+        }
+        compression = CompressionType::Level(level);
+    }
+
+    if let Some(filter_str) = modifiers.define_str("png:compression-filter") {
+        filter = match filter_str.to_ascii_lowercase().as_str() {
+            "0" | "none" | "nofilter" => FilterType::NoFilter,
+            "1" | "sub" => FilterType::Sub,
+            "2" | "up" => FilterType::Up,
+            "3" | "avg" | "average" => FilterType::Avg,
+            "4" | "paeth" => FilterType::Paeth,
+            "5" | "adaptive" => FilterType::Adaptive,
+            other => {
+                return Err(wm_err!(
+                    "unsupported png:compression-filter `{other}` (expected: none, sub, up, avg, paeth, adaptive)"
+                ));
+            }
+        };
+    }
+
+    Ok((compression, filter))
+}
+
+fn build_phys_payload(density: Density, units: DensityUnits) -> [u8; 9] {
+    let (px_x, px_y, unit_spec) = match units {
+        DensityUnits::PixelsPerInch => (
+            (f64::from(density.x) / 0.0254).round() as u32,
+            (f64::from(density.y) / 0.0254).round() as u32,
+            1u8,
+        ),
+        DensityUnits::PixelsPerCentimeter => {
+            (u32::from(density.x) * 100, u32::from(density.y) * 100, 1u8)
+        }
+        DensityUnits::Undefined => (u32::from(density.x), u32::from(density.y), 0u8),
+    };
+    let mut payload = [0u8; 9];
+    payload[0..4].copy_from_slice(&px_x.to_be_bytes());
+    payload[4..8].copy_from_slice(&px_y.to_be_bytes());
+    payload[8] = unit_spec;
+    payload
+}
+
+/// Inserts a `pHYs` chunk right after `IHDR` when `-density` is requested.
+fn write_png_with_phys<W: Write>(
+    png_bytes: &[u8],
+    density: Density,
+    units: DensityUnits,
+    writer: &mut W,
+) -> Result<(), MagickError> {
+    let chunks = parse_png_chunks(png_bytes)?;
+    wm_try!(writer.write_all(&PNG_SIGNATURE));
+    let phys = build_phys_payload(density, units);
+    let mut wrote_phys = false;
+    for (ctype, data) in chunks {
+        if &ctype == b"pHYs" {
+            continue;
+        }
+        write_png_chunk(writer, &ctype, &data)?;
+        if &ctype == b"IHDR" && !wrote_phys {
+            write_png_chunk(writer, b"pHYs", &phys)?;
+            wrote_phys = true;
+        }
+    }
+    Ok(())
+}
 
 pub fn encode<W: Write>(
     image: &Image,
     writer: &mut W,
     modifiers: &Modifiers,
 ) -> Result<(), MagickError> {
-    let (compression, filter) = quality_to_compression_parameters(modifiers.quality)?;
-    let mut encoder = PngEncoder::new_with_quality(writer, compression, filter);
-    write_metadata(&mut encoder, image);
-    // we need to coerce f32 to u16 ourselves here before it goes through pixel format optimization
-    let pixels = coerce_pixel_format(&image.pixels);
-    let pixels_to_write = optimize_pixel_format_and_precision(&pixels);
-    wm_try!(pixels_to_write.write_with_encoder(encoder));
+    let (compression, filter) = resolve_png_compression(modifiers)?;
+    let requested_depth = match modifiers.define_u8("png:bit-depth")? {
+        Some(8) => Some(BitDepth::U8),
+        Some(16) => Some(BitDepth::U16),
+        Some(other) => return Err(wm_err!("png:bit-depth must be 8 or 16, got {other}")),
+        None => modifiers.depth,
+    };
+
+    // Apply explicit -depth first, then coerce f32 -> u16 (PNG doesn't store f32).
+    let depth_adjusted = apply_bit_depth(&image.pixels, requested_depth);
+    let pixels = coerce_pixel_format(&depth_adjusted);
+    // Keep explicit 16-bit output intact instead of narrowing back to 8-bit.
+    let pixels_to_write = if requested_depth == Some(BitDepth::U16) {
+        optimize_pixel_format(&pixels)
+    } else {
+        optimize_pixel_format_and_precision(&pixels)
+    };
+
+    if let Some(density) = modifiers.density {
+        let mut buf = Vec::new();
+        let mut encoder = PngEncoder::new_with_quality(&mut buf, compression, filter);
+        write_metadata(&mut encoder, image);
+        wm_try!(pixels_to_write.write_with_encoder(encoder));
+        write_png_with_phys(&buf, density, modifiers.units, writer)?;
+    } else {
+        let mut encoder = PngEncoder::new_with_quality(writer, compression, filter);
+        write_metadata(&mut encoder, image);
+        wm_try!(pixels_to_write.write_with_encoder(encoder));
+    }
     Ok(())
 }
 

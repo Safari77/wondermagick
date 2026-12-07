@@ -52,7 +52,6 @@ pub enum ColorModel {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ChannelFormat {
     U8,
-    #[expect(dead_code, reason = "-depth option introduced in future commits")]
     U16,
 }
 

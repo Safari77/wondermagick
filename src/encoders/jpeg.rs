@@ -1,9 +1,11 @@
 use std::io::Write;
+use std::str::FromStr;
 
-use image::codecs::jpeg::JpegEncoder;
+use image::codecs::jpeg::{ChromaSubsampling, JpegEncoder, PixelDensity, PixelDensityUnit};
 
+use crate::arg_parsers::{DensityUnits, SamplingFactor};
 use crate::encoders::common::{optimize_pixel_format, write_metadata};
-use crate::{error::MagickError, image::Image, plan::Modifiers, wm_try};
+use crate::{error::MagickError, image::Image, plan::Modifiers, wm_err, wm_try};
 
 pub fn encode<W: Write>(
     image: &Image,
@@ -18,6 +20,47 @@ pub fn encode<W: Write>(
         None => 92, // imagemagick default
     };
     let mut encoder = JpegEncoder::new_with_quality(writer, quality);
+
+    // Progressive JPEG (-interlace Plane/JPEG or -define jpeg:progressive=true)
+    let progressive = modifiers
+        .define_bool("jpeg:progressive")?
+        .unwrap_or_else(|| modifiers.interlace.is_progressive_jpeg());
+    if progressive {
+        encoder.set_progressive(true);
+    }
+
+    // Huffman table optimization (-define jpeg:optimize-coding=true|false)
+    if let Some(opt) = modifiers.define_bool("jpeg:optimize-coding")? {
+        encoder.set_optimize_huffman_tables(opt);
+    }
+
+    // Chroma subsampling (-sampling-factor or -define jpeg:sampling-factor=...)
+    let sampling = if let Some(s) = modifiers.define_str("jpeg:sampling-factor") {
+        Some(SamplingFactor::from_str(s).map_err(|e| {
+            wm_err!("invalid jpeg:sampling-factor `{s}`: {}", e.message.unwrap_or_default())
+        })?)
+    } else {
+        modifiers.sampling_factor
+    };
+    if let Some(sf) = sampling {
+        let sub = match sf {
+            SamplingFactor::S444 => ChromaSubsampling::S444,
+            SamplingFactor::S422 => ChromaSubsampling::S422,
+            SamplingFactor::S420 => ChromaSubsampling::S420,
+        };
+        encoder.set_chroma_subsampling(sub);
+    }
+
+    // JFIF pixel density (-density + -units)
+    if let Some(density) = modifiers.density {
+        let unit = match modifiers.units {
+            DensityUnits::Undefined => PixelDensityUnit::PixelAspectRatio,
+            DensityUnits::PixelsPerInch => PixelDensityUnit::Inches,
+            DensityUnits::PixelsPerCentimeter => PixelDensityUnit::Centimeters,
+        };
+        encoder.set_pixel_density(PixelDensity { density: (density.x, density.y), unit });
+    }
+
     write_metadata(&mut encoder, image);
     let pixels_to_write = optimize_pixel_format(&image.pixels);
     wm_try!(pixels_to_write.write_with_encoder(encoder));

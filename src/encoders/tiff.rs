@@ -2,17 +2,18 @@ use std::io::{Cursor, Seek, Write};
 
 use image::codecs::tiff::TiffEncoder;
 
-use crate::encoders::common::write_metadata;
+use crate::encoders::common::{apply_bit_depth, write_metadata};
 use crate::{error::MagickError, image::Image, plan::Modifiers, wm_err, wm_try};
 
 pub fn encode<W: Write + Seek>(
     image: &Image,
     writer: &mut W,
-    _modifiers: &Modifiers,
+    modifiers: &Modifiers,
 ) -> Result<(), MagickError> {
     let mut encoder = TiffEncoder::new(writer);
     write_metadata(&mut encoder, image);
-    wm_try!(image.pixels.write_with_encoder(encoder));
+    let pixels = apply_bit_depth(&image.pixels, modifiers.depth);
+    wm_try!(pixels.write_with_encoder(encoder));
     Ok(())
 }
 

@@ -7,6 +7,8 @@ mod colorspace;
 pub use colorspace::*;
 mod crop;
 pub use crop::*;
+mod encoder_options;
+pub use encoder_options::*;
 mod resize;
 pub use resize::*;
 mod geometry;

@@ -30,11 +30,24 @@ pub fn decode_all(
     let explicit_format = match format {
         Some(FileFormat::IgnoreFile) => return Ok(vec![blank_image(location)]),
         Some(FileFormat::Apng) => Some(ImageFormat::Png),
+        Some(FileFormat::Jpeg2000) => {
+            #[cfg(feature = "jpeg2000")]
+            {
+                let raw_bytes = read_location_bytes(location)?;
+                return Ok(vec![decode_jpeg2000(&raw_bytes, location)?]);
+            }
+            #[cfg(not(feature = "jpeg2000"))]
+            return Err(wm_err!("JPEG 2000 support is disabled at compile time"));
+        }
         Some(FileFormat::Format(fmt)) => Some(fmt),
         None => None,
     };
 
     let raw_bytes = read_location_bytes(location)?;
+    #[cfg(feature = "jpeg2000")]
+    if explicit_format.is_none() && is_jpeg2000_bytes(&raw_bytes) {
+        return Ok(vec![decode_jpeg2000(&raw_bytes, location)?]);
+    }
     let detected_format = match explicit_format {
         Some(fmt) => Some(fmt),
         None => {
@@ -350,6 +363,98 @@ impl Seek for PatchedTiffReader<'_> {
         self.pos = new_pos as usize;
         Ok(self.pos as u64)
     }
+}
+
+#[cfg(feature = "jpeg2000")]
+fn is_jpeg2000_bytes(bytes: &[u8]) -> bool {
+    const JP2_MAGIC: &[u8] =
+        &[0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A];
+    const J2K_MAGIC: &[u8] = &[0xFF, 0x4F, 0xFF, 0x51];
+    bytes.starts_with(JP2_MAGIC) || bytes.starts_with(J2K_MAGIC)
+}
+
+#[cfg(feature = "jpeg2000")]
+fn decode_jpeg2000(bytes: &[u8], location: &Location) -> Result<Image, MagickError> {
+    use hayro_jpeg2000::{ColorSpace, DecodeSettings, DecoderContext};
+
+    let jp2 = hayro_jpeg2000::Image::new(bytes, &DecodeSettings::default())
+        .map_err(|e| wm_err!("failed to parse JPEG 2000 image: {e:?}"))?;
+    let w = jp2.width();
+    let h = jp2.height();
+    let has_alpha = jp2.has_alpha();
+    let (icc, num_color) = match jp2.color_space() {
+        ColorSpace::Gray => (None, 1u8),
+        ColorSpace::RGB => (None, 3u8),
+        ColorSpace::CMYK => (None, 4u8),
+        ColorSpace::Unknown { num_channels } => (None, *num_channels),
+        ColorSpace::Icc { profile, num_channels } => (Some(profile.clone()), *num_channels),
+    };
+
+    let mut ctx = DecoderContext::default();
+    let decoded =
+        jp2.decode(&mut ctx).map_err(|e| wm_err!("failed to decode JPEG 2000 image: {e:?}"))?;
+    let data = decoded.data_u8();
+
+    let alloc_err = || wm_err!("failed to build image buffer from decoded JPEG 2000 bitmap");
+    let pixels = match (num_color, has_alpha) {
+        (1, false) => {
+            DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, data).ok_or_else(alloc_err)?)
+        }
+        (1, true) => DynamicImage::ImageLumaA8(
+            image::GrayAlphaImage::from_raw(w, h, data).ok_or_else(alloc_err)?,
+        ),
+        (3, false) => {
+            DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, data).ok_or_else(alloc_err)?)
+        }
+        (3, true) => {
+            DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, data).ok_or_else(alloc_err)?)
+        }
+        (4, false) => {
+            // Convert CMYK8 -> RGB8 cleanly.
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for px in data.as_chunks::<4>().0 {
+                let c = f32::from(px[0]) / 255.0;
+                let m = f32::from(px[1]) / 255.0;
+                let y = f32::from(px[2]) / 255.0;
+                let k = f32::from(px[3]) / 255.0;
+                rgb.push((((1.0 - c) * (1.0 - k)) * 255.0).round().clamp(0.0, 255.0) as u8);
+                rgb.push((((1.0 - m) * (1.0 - k)) * 255.0).round().clamp(0.0, 255.0) as u8);
+                rgb.push((((1.0 - y) * (1.0 - k)) * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+            DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, rgb).ok_or_else(alloc_err)?)
+        }
+        (4, true) => {
+            // Convert CMYKA8 -> RGBA8 cleanly.
+            let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
+            for px in data.as_chunks::<5>().0 {
+                let c = f32::from(px[0]) / 255.0;
+                let m = f32::from(px[1]) / 255.0;
+                let y = f32::from(px[2]) / 255.0;
+                let k = f32::from(px[3]) / 255.0;
+                rgba.push((((1.0 - c) * (1.0 - k)) * 255.0).round().clamp(0.0, 255.0) as u8);
+                rgba.push((((1.0 - m) * (1.0 - k)) * 255.0).round().clamp(0.0, 255.0) as u8);
+                rgba.push((((1.0 - y) * (1.0 - k)) * 255.0).round().clamp(0.0, 255.0) as u8);
+                rgba.push(px[4]);
+            }
+            DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, rgba).ok_or_else(alloc_err)?)
+        }
+        (c, a) => {
+            return Err(wm_err!(
+                "unsupported JPEG 2000 channel layout (color_channels={c}, alpha={a})"
+            ));
+        }
+    };
+
+    let color_type = pixels.color().into();
+    Ok(Image {
+        format: None,
+        exif: None,
+        xmp: None,
+        icc,
+        pixels,
+        properties: InputProperties { filename: location.to_filename(), color_type },
+        animation: FrameMeta::default(),
+    })
 }
 
 pub fn blank_image(location: &Location) -> Image {

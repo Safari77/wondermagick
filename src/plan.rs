@@ -1,12 +1,14 @@
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     path::PathBuf,
 };
 
 use crate::arg_parsers::{
-    BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, FileFormat,
-    FrameSelection, FuzzDistance, Geometry, Gravity, GrayscaleMethod, IdentifyFormat, InputFileArg,
-    Location, ResizeGeometry, UnsharpenGeometry, parse_numeric_arg,
+    BitDepth, BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, Density,
+    DensityUnits, FileFormat, FrameSelection, FuzzDistance, Geometry, Gravity, GrayscaleMethod,
+    IdentifyFormat, InputFileArg, InterlaceMode, Location, ResizeGeometry, SamplingFactor,
+    UnsharpenGeometry, parse_define, parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
 use crate::decode::decode_all;
@@ -574,6 +576,43 @@ impl ExecutionPlan {
                     compose: self.modifiers.compose,
                 })?;
             }
+            Arg::Depth => {
+                self.modifiers.depth = Some(BitDepth::try_from(value.unwrap())?);
+            }
+            Arg::Interlace => {
+                self.modifiers.interlace = InterlaceMode::try_from(value.unwrap())?;
+            }
+            Arg::SamplingFactor => {
+                self.modifiers.sampling_factor = Some(SamplingFactor::try_from(value.unwrap())?);
+            }
+            Arg::Density => {
+                self.modifiers.density = Some(Density::try_from(value.unwrap())?);
+            }
+            Arg::Units => {
+                self.modifiers.units = DensityUnits::try_from(value.unwrap())?;
+            }
+            Arg::Define => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("define: value is not valid UTF-8"))?;
+                if matches!(signed_arg.sign, ArgSign::Plus) {
+                    let key = val_str.trim().to_ascii_lowercase();
+                    if key == "*" {
+                        self.modifiers.defines.clear();
+                    } else {
+                        self.modifiers.defines.remove(&key);
+                    }
+                } else {
+                    let (k, v) = parse_define(val_str)?;
+                    self.modifiers.defines.insert(k, v);
+                }
+            }
+            Arg::List => {
+                return Err(ArgParseErr::with_msg(
+                    "-list must be invoked as the first argument (e.g. `wm-convert -list format`)",
+                ));
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -834,9 +873,11 @@ impl ExecutionPlan {
     }
 
     fn color_type_for_model(&self, model: ColorModel) -> image::ColorType {
-        // FIXME: use the modifier of -depth and -storage-type
-        // FIXME: apply -alpha settings that may force on and off
-        model.with_channel_format(ChannelFormat::U8)
+        let format = match self.modifiers.depth {
+            Some(BitDepth::U16) => ChannelFormat::U16,
+            _ => ChannelFormat::U8,
+        };
+        model.with_channel_format(format)
     }
 }
 
@@ -869,6 +910,12 @@ pub struct Modifiers {
     pub delay_ms: Option<u32>,
     pub loop_count: Option<u16>,
     pub adjoin: Option<bool>,
+    pub depth: Option<BitDepth>,
+    pub interlace: InterlaceMode,
+    pub sampling_factor: Option<SamplingFactor>,
+    pub density: Option<Density>,
+    pub units: DensityUnits,
+    pub defines: BTreeMap<String, String>,
 }
 
 impl Modifiers {
@@ -878,6 +925,51 @@ impl Modifiers {
 
     pub fn fill_color_or_default(&self) -> Color {
         self.fill.unwrap_or(Color::BLACK)
+    }
+
+    pub fn define_str(&self, key: &str) -> Option<&str> {
+        self.defines.get(key).map(String::as_str)
+    }
+
+    pub fn define_bool(&self, key: &str) -> Result<Option<bool>, MagickError> {
+        let Some(val) = self.define_str(key) else {
+            return Ok(None);
+        };
+        match val.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Ok(Some(true)),
+            "false" | "0" | "no" | "off" => Ok(Some(false)),
+            other => Err(wm_err!("invalid boolean for -define {key}: `{other}`")),
+        }
+    }
+
+    pub fn define_u8(&self, key: &str) -> Result<Option<u8>, MagickError> {
+        let Some(val) = self.define_str(key) else {
+            return Ok(None);
+        };
+        val.parse::<u8>()
+            .map(Some)
+            .map_err(|_| wm_err!("invalid integer for -define {key}: `{val}`"))
+    }
+
+    pub fn define_usize(&self, key: &str) -> Result<Option<usize>, MagickError> {
+        let Some(val) = self.define_str(key) else {
+            return Ok(None);
+        };
+        val.parse::<usize>()
+            .map(Some)
+            .map_err(|_| wm_err!("invalid integer for -define {key}: `{val}`"))
+    }
+
+    pub fn define_f32(&self, key: &str) -> Result<Option<f32>, MagickError> {
+        let Some(val) = self.define_str(key) else {
+            return Ok(None);
+        };
+        let parsed =
+            val.parse::<f32>().map_err(|_| wm_err!("invalid float for -define {key}: `{val}`"))?;
+        if !parsed.is_finite() {
+            return Err(wm_err!("-define {key} must be finite"));
+        }
+        Ok(Some(parsed))
     }
 }
 
