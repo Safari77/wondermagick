@@ -2,13 +2,14 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     path::PathBuf,
+    time::Instant,
 };
 
 use crate::arg_parsers::{
     BitDepth, BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, Density,
     DensityUnits, FileFormat, FrameSelection, FuzzDistance, Geometry, Gravity, GrayscaleMethod,
-    IdentifyFormat, InputFileArg, InterlaceMode, Location, ResizeGeometry, SamplingFactor,
-    UnsharpenGeometry, parse_define, parse_numeric_arg,
+    IdentifyFormat, InputFileArg, InterlaceMode, Location, ResizeGeometry, ResourceLimits,
+    SamplingFactor, UnsharpenGeometry, parse_define, parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
 use crate::decode::decode_all;
@@ -51,6 +52,8 @@ pub struct ExecutionPlan {
     modifiers: Modifiers,
     /// Current nesting depth of `( ... )` parenthesis sub-stacks during parsing.
     paren_depth: usize,
+    /// Server-side resource security limits (`-limit` / `WM_LIMIT_*`).
+    limits: ResourceLimits,
 }
 
 /// Magick script occurs in a sequential order, manipulating a list of images.
@@ -716,6 +719,16 @@ impl ExecutionPlan {
                 let op = StackOperation::parse_insert(val_str)?;
                 self.add_stack_op(op)?;
             }
+            Arg::Limit => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("limit: value is not valid UTF-8"))?;
+                let (kind, val) = val_str.split_once('=').ok_or_else(|| {
+                    ArgParseErr::with_msg("limit expects `<type> <value>` or `<type>=<value>`")
+                })?;
+                self.limits.apply(kind, val)?;
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -792,6 +805,16 @@ impl ExecutionPlan {
         }
 
         self.execution.push(ExecutionStep::Canvas(config, ops));
+    }
+
+    pub fn set_limits(&mut self, limits: ResourceLimits) {
+        self.limits = limits;
+    }
+
+    pub fn apply_limit(&mut self, kind: &str, value: &str) -> Result<(), MagickError> {
+        self.limits
+            .apply(kind, value)
+            .map_err(|e| wm_err!("{}", e.display_with_arg("limit", OsStr::new(kind))))
     }
 
     pub fn push_stack(&mut self) {
@@ -898,7 +921,20 @@ impl ExecutionPlan {
             return Err(wm_err!("no images defined")); // mimics imagemagick
         }
 
+        if let Some(num_threads) = self.limits.max_threads {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(num_threads)
+                .build()
+                .map_err(|e| wm_err!("failed to create bounded thread pool: {e}"))?;
+            pool.install(|| self.execute_inner())
+        } else {
+            self.execute_inner()
+        }
+    }
+
+    fn execute_inner(&self) -> Result<(), MagickError> {
         crate::init::init();
+        let start = Instant::now();
 
         let mut sequence: Vec<Image> = vec![];
         let mut stack_frames: Vec<Vec<Image>> = vec![];
@@ -910,31 +946,47 @@ impl ExecutionPlan {
         );
 
         for step in self.execution.iter().chain([&output]) {
+            self.limits.check_deadline(start)?;
             match step {
                 ExecutionStep::Map(op) => {
                     for image in &mut sequence {
+                        self.limits.check_deadline(start)?;
                         op.execute(image)?;
                     }
+                    self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
                 ExecutionStep::InputFile(file_plan) => {
                     let mut images = wm_try!(decode_all(
                         &file_plan.location,
                         file_plan.format,
                         file_plan.frame_select.as_ref(),
+                        &self.limits,
+                        start,
                     ));
 
                     for image in &mut images {
+                        self.limits.check_deadline(start)?;
                         if let Some(ms) = file_plan.delay_ms {
                             image.animation.delay_ms = ms;
                         }
                         for operation in &file_plan.ops {
+                            self.limits.check_deadline(start)?;
                             operation.execute(image)?;
                         }
                     }
 
                     sequence.extend(images);
+                    self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
                 ExecutionStep::Canvas(config, ops) => {
+                    // Validate canvas dimensions BEFORE allocating the pixel buffer.
+                    if let Some((cw, ch)) = config.size {
+                        self.limits.check_dimensions(cw, ch, 8)?;
+                    }
+                    self.limits.check_frame_count(
+                        sequence.len() + stack_frames.iter().map(Vec::len).sum::<usize>() + 1,
+                    )?;
+
                     // 1. Generate a blank Image container
                     // The dummy 1x1 buffer will be immediately overwritten by `canvas()`
                     let mut image = Image {
@@ -955,15 +1007,18 @@ impl ExecutionPlan {
 
                     // 2. Apply any global operations that preceded the -canvas argument
                     for operation in ops {
+                        self.limits.check_deadline(start)?;
                         operation.execute(&mut image)?;
                     }
 
                     // 3. Append to the image stack
                     sequence.push(image);
+                    self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
 
                 ExecutionStep::Rewrite(op) => {
                     op.execute(&mut sequence)?;
+                    self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
                 ExecutionStep::PushStack => {
                     let parent = std::mem::take(&mut sequence);
@@ -975,10 +1030,12 @@ impl ExecutionPlan {
                         .ok_or_else(|| wm_err!("unbalanced closing parenthesis `)`"))?;
                     parent.append(&mut sequence);
                     sequence = parent;
+                    self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
                 ExecutionStep::StackOp(op) => {
                     let parent = stack_frames.last().map(Vec::as_slice);
                     op.execute(&mut sequence, parent)?;
+                    self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
                 ExecutionStep::Write(location, format, modifiers) => {
                     if sequence.len() > 1
@@ -990,6 +1047,7 @@ impl ExecutionPlan {
                         let output_locations = Self::output_locations(location, &sequence);
                         for (image, specific_location) in sequence.iter_mut().zip(output_locations)
                         {
+                            self.limits.check_deadline(start)?;
                             encode::encode(image, &specific_location, *format, modifiers)?;
                         }
                     }
@@ -997,6 +1055,7 @@ impl ExecutionPlan {
             }
         }
 
+        self.limits.check_deadline(start)?;
         Ok(())
     }
 

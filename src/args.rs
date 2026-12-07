@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    arg_parsers::{FileFormat, InputFileArg, Location},
+    arg_parsers::{FileFormat, InputFileArg, Location, ResourceLimits},
     error::MagickError,
     operations::CanvasConfig,
     plan::ExecutionPlan,
@@ -149,6 +149,7 @@ pub enum Arg {
     Reverse,
     Duplicate,
     Insert,
+    Limit,
 }
 
 impl Arg {
@@ -251,6 +252,7 @@ impl Arg {
             Arg::Reverse => false,
             Arg::Duplicate => true,
             Arg::Insert => matches!(sign, ArgSign::Minus),
+            Arg::Limit => true,
         }
     }
 
@@ -469,6 +471,9 @@ impl Arg {
             Arg::Insert => {
                 "insert last image into stack at target index (+insert inserts at index 0)"
             }
+            Arg::Limit => {
+                "set resource security limit (-limit <memory|width|height|area|file-size|frames|time|thread> <value>, or <type>=<value>)"
+            }
         }
     }
 }
@@ -540,6 +545,7 @@ pub fn parse_args(mut args: Vec<OsString>) -> Result<ExecutionPlan, MagickError>
 
     let ctx = ArgParseCtx::with_file_system();
     let mut plan = ExecutionPlan::default();
+    plan.set_limits(ResourceLimits::from_env()?);
     plan.set_output_file(&output_filename, &ctx);
 
     let mut iter = args.into_iter().skip(1); // skip argv[0], path to our binary
@@ -559,6 +565,24 @@ pub fn parse_args(mut args: Vec<OsString>) -> Result<ExecutionPlan, MagickError>
             let (sign, string_arg) = sign_and_arg_name(raw_arg)?;
             let arg = Arg::try_from(string_arg.as_str())
                 .map_err(|_| wm_err!("unrecognized option `{}'", string_arg))?;
+            if arg == Arg::Limit {
+                let first =
+                    iter.next().ok_or_else(|| wm_err!("argument requires a value: limit"))?;
+                let first_str =
+                    first.to_str().ok_or_else(|| wm_err!("invalid UTF-8 for option `limit'"))?;
+                if let Some((kind, val)) = first_str.split_once('=') {
+                    plan.apply_limit(kind, val)?;
+                } else {
+                    let second = iter.next().ok_or_else(|| {
+                        wm_err!("option `limit' requires two arguments: <type> <value>")
+                    })?;
+                    let second_str = second
+                        .to_str()
+                        .ok_or_else(|| wm_err!("invalid UTF-8 for option `limit'"))?;
+                    plan.apply_limit(first_str, second_str)?;
+                }
+                continue;
+            }
             let value = if arg.needs_value(&sign) { iter.next() } else { None };
             plan.apply_arg(SignedArg { sign, arg }, value.as_deref(), &ctx)?;
         } else {

@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::time::Instant;
 
 use image::{Delay, DynamicImage, ImageFormat, ImageReader, ImageReaderOptions};
 
 use crate::{
-    arg_parsers::{FileFormat, FrameSelection, Location},
+    arg_parsers::{FileFormat, FrameSelection, Location, ResourceLimits},
     error::MagickError,
     image::{FrameMeta, Image, InputProperties},
     wm_err, wm_try,
@@ -13,28 +14,30 @@ use crate::{
 /// Decodes a single image (the first frame if the source is animated or multi-page).
 #[cfg(test)]
 pub fn decode(location: &Location, format: Option<FileFormat>) -> Result<Image, MagickError> {
-    let mut frames = decode_all(location, format, None)?;
+    let mut frames =
+        decode_all(location, format, None, &ResourceLimits::default(), Instant::now())?;
     frames.drain(..1).next().ok_or_else(|| wm_err!("decoded image contained no frames"))
 }
 
-/// Decodes all frames/pages from `location`, optionally filtering by `frame_select`.
-///
-/// Supports animated GIF, APNG, animated WebP, and multi-page TIFF natively while preserving
-/// exact single-frame decoding (including EXIF/XMP/ICC metadata and extended bit depths) for
-/// still images.
+/// Decodes all frames/pages from `location`, optionally filtering by `frame_select` and enforcing
+/// `limits` (file size, dimensions, area, memory, frame count, and execution deadline).
 pub fn decode_all(
     location: &Location,
     format: Option<FileFormat>,
     frame_select: Option<&FrameSelection>,
+    limits: &ResourceLimits,
+    start: Instant,
 ) -> Result<Vec<Image>, MagickError> {
+    limits.check_deadline(start)?;
+
     let explicit_format = match format {
         Some(FileFormat::IgnoreFile) => return Ok(vec![blank_image(location)]),
         Some(FileFormat::Apng) => Some(ImageFormat::Png),
         Some(FileFormat::Jpeg2000) => {
             #[cfg(feature = "jpeg2000")]
             {
-                let raw_bytes = read_location_bytes(location)?;
-                return Ok(vec![decode_jpeg2000(&raw_bytes, location)?]);
+                let raw_bytes = read_location_bytes(location, limits)?;
+                return Ok(vec![decode_jpeg2000(&raw_bytes, location, limits)?]);
             }
             #[cfg(not(feature = "jpeg2000"))]
             return Err(wm_err!("JPEG 2000 support is disabled at compile time"));
@@ -43,11 +46,12 @@ pub fn decode_all(
         None => None,
     };
 
-    let raw_bytes = read_location_bytes(location)?;
+    let raw_bytes = read_location_bytes(location, limits)?;
     #[cfg(feature = "jpeg2000")]
     if explicit_format.is_none() && is_jpeg2000_bytes(&raw_bytes) {
-        return Ok(vec![decode_jpeg2000(&raw_bytes, location)?]);
+        return Ok(vec![decode_jpeg2000(&raw_bytes, location, limits)?]);
     }
+
     let detected_format = match explicit_format {
         Some(fmt) => Some(fmt),
         None => {
@@ -59,10 +63,10 @@ pub fn decode_all(
 
     let mut frames = match detected_format {
         #[cfg(feature = "tiff")]
-        Some(ImageFormat::Tiff) => decode_tiff_pages(&raw_bytes, location)?,
+        Some(ImageFormat::Tiff) => decode_tiff_pages(&raw_bytes, location, limits, start)?,
         #[cfg(feature = "png")]
-        Some(ImageFormat::Png) => decode_png_or_apng(&raw_bytes, location)?,
-        _ => decode_reader_sequence(&raw_bytes, location, detected_format)?,
+        Some(ImageFormat::Png) => decode_png_or_apng(&raw_bytes, location, limits, start)?,
+        _ => decode_reader_sequence(&raw_bytes, location, detected_format, limits, start)?,
     };
 
     if frames.is_empty() {
@@ -74,6 +78,7 @@ pub fn decode_all(
 
     if let Some(sel) = frame_select {
         let indices = sel.resolve(frames.len())?;
+        limits.check_frame_count(indices.len())?;
         let mut selected = Vec::with_capacity(indices.len());
         for idx in indices {
             selected.push(frames[idx].clone());
@@ -81,17 +86,38 @@ pub fn decode_all(
         frames = selected;
     }
 
+    limits.check_deadline(start)?;
     Ok(frames)
 }
 
-fn read_location_bytes(location: &Location) -> Result<Vec<u8>, MagickError> {
+fn read_location_bytes(
+    location: &Location,
+    limits: &ResourceLimits,
+) -> Result<Vec<u8>, MagickError> {
     match location {
-        Location::Path(path) => std::fs::read(path)
-            .map_err(|error| wm_err!("unable to open image '{}': {error}", path.display())),
+        Location::Path(path) => {
+            if limits.max_file_size.is_some() {
+                let meta = std::fs::metadata(path).map_err(|error| {
+                    wm_err!("unable to open image '{}': {error}", path.display())
+                })?;
+                limits.check_file_size(meta.len())?;
+            }
+            let bytes = std::fs::read(path)
+                .map_err(|error| wm_err!("unable to open image '{}': {error}", path.display()))?;
+            limits.check_file_size(bytes.len() as u64)?;
+            Ok(bytes)
+        }
         Location::Stdio => {
             let mut buf = Vec::new();
-            let mut stdin = std::io::stdin();
-            wm_try!(stdin.read_to_end(&mut buf));
+            let stdin = std::io::stdin();
+            if let Some(max) = limits.max_file_size {
+                let mut limited = stdin.take(max.saturating_add(1));
+                wm_try!(limited.read_to_end(&mut buf));
+                limits.check_file_size(buf.len() as u64)?;
+            } else {
+                let mut stdin = stdin;
+                wm_try!(stdin.read_to_end(&mut buf));
+            }
             Ok(buf)
         }
     }
@@ -106,11 +132,29 @@ fn delay_to_ms(delay: Delay) -> u32 {
     }
 }
 
+fn check_reader_layout(
+    reader: &mut ImageReader<'_>,
+    limits: &ResourceLimits,
+) -> Result<(), MagickError> {
+    if limits.max_width.is_some()
+        || limits.max_height.is_some()
+        || limits.max_area.is_some()
+        || limits.max_memory.is_some()
+    {
+        let prepared = wm_try!(reader.peek_layout());
+        let bpp = u64::from(prepared.layout.color.bytes_per_pixel());
+        limits.check_dimensions(prepared.layout.width, prepared.layout.height, bpp)?;
+    }
+    Ok(())
+}
+
 /// Decodes one or more frames from `ImageReader`, preserving metadata, bit depth, and frame delays.
 fn decode_reader_sequence(
     bytes: &[u8],
     location: &Location,
     format: Option<ImageFormat>,
+    limits: &ResourceLimits,
+    start: Instant,
 ) -> Result<Vec<Image>, MagickError> {
     let mut options = ImageReaderOptions::new(BufReader::new(Cursor::new(bytes)));
     let resolved_format = match format {
@@ -123,15 +167,20 @@ fn decode_reader_sequence(
             options.format()
         }
     };
-    // Disable the `image` crate's default decoding limits (notably the 512 MiB
-    // `max_alloc` cap) so arbitrarily large images can be decoded.
-    options.no_limits();
+    options.limits(limits.to_image_limits());
     let mut reader = wm_try!(options.into_reader());
+    check_reader_layout(&mut reader, limits)?;
     let filename = location.to_filename();
 
     if reader.animation_attributes().is_some() {
-        let frames = wm_try!(reader.into_frames().collect_frames());
-        if frames.len() > 1 {
+        let mut decoded_frames = Vec::new();
+        for frame_res in reader.into_frames() {
+            limits.check_deadline(start)?;
+            limits.check_frame_count(decoded_frames.len() + 1)?;
+            let frame = wm_try!(frame_res);
+            decoded_frames.push(frame);
+        }
+        if decoded_frames.len() > 1 {
             #[cfg(feature = "webp")]
             let (exif, xmp, icc) = if resolved_format == Some(ImageFormat::WebP) {
                 (
@@ -145,7 +194,7 @@ fn decode_reader_sequence(
             #[cfg(not(feature = "webp"))]
             let (exif, xmp, icc) = (None, None, None);
 
-            return Ok(frames
+            return Ok(decoded_frames
                 .into_iter()
                 .map(|frame| {
                     let delay_ms = delay_to_ms(frame.delay());
@@ -172,10 +221,12 @@ fn decode_reader_sequence(
         if let Some(fmt) = resolved_format {
             opts.set_format(fmt);
         }
-        opts.no_limits();
+        opts.limits(limits.to_image_limits());
         reader = wm_try!(opts.into_reader());
+        check_reader_layout(&mut reader, limits)?;
     }
 
+    limits.check_frame_count(1)?;
     let (pixels, mut metadata) = wm_try!(reader.decode());
     let exif = metadata.exif_metadata().unwrap_or(None);
     let xmp = metadata.xmp_metadata().unwrap_or(None);
@@ -197,26 +248,41 @@ fn decode_reader_sequence(
 /// Decodes all frames of an APNG if the PNG has an `acTL` chunk; otherwise falls back to
 /// single-frame PNG decoding preserving native bit depth and metadata.
 #[cfg(feature = "png")]
-fn decode_png_or_apng(bytes: &[u8], location: &Location) -> Result<Vec<Image>, MagickError> {
-    let mut decoder = image::codecs::png::PngDecoder::new(BufReader::new(Cursor::new(bytes)));
+fn decode_png_or_apng(
+    bytes: &[u8],
+    location: &Location,
+    limits: &ResourceLimits,
+    start: Instant,
+) -> Result<Vec<Image>, MagickError> {
+    let mut decoder = image::codecs::png::PngDecoder::with_limits(
+        BufReader::new(Cursor::new(bytes)),
+        limits.to_image_limits(),
+    );
     if !decoder.is_apng().unwrap_or(false) {
-        return decode_reader_sequence(bytes, location, Some(ImageFormat::Png));
+        return decode_reader_sequence(bytes, location, Some(ImageFormat::Png), limits, start);
     }
     let apng = wm_try!(decoder.apng());
     let mut apng_reader = ImageReader::from_decoder(Box::new(apng));
-    let _ = apng_reader.set_limits(image::Limits::no_limits());
-    let frames = wm_try!(apng_reader.into_frames().collect_frames());
-    if frames.len() <= 1 {
-        return decode_reader_sequence(bytes, location, Some(ImageFormat::Png));
+    let _ = apng_reader.set_limits(limits.to_image_limits());
+    check_reader_layout(&mut apng_reader, limits)?;
+
+    let mut decoded_frames = Vec::new();
+    for frame_res in apng_reader.into_frames() {
+        limits.check_deadline(start)?;
+        limits.check_frame_count(decoded_frames.len() + 1)?;
+        decoded_frames.push(wm_try!(frame_res));
+    }
+    if decoded_frames.len() <= 1 {
+        return decode_reader_sequence(bytes, location, Some(ImageFormat::Png), limits, start);
     }
     // Extract container metadata (EXIF/XMP/ICC) from the still decoder pass.
-    let base = decode_reader_sequence(bytes, location, Some(ImageFormat::Png)).ok();
+    let base = decode_reader_sequence(bytes, location, Some(ImageFormat::Png), limits, start).ok();
     let exif = base.as_ref().and_then(|v| v.first()).and_then(|m| m.exif.clone());
     let xmp = base.as_ref().and_then(|v| v.first()).and_then(|m| m.xmp.clone());
     let icc = base.as_ref().and_then(|v| v.first()).and_then(|m| m.icc.clone());
     let filename = location.to_filename();
 
-    Ok(frames
+    Ok(decoded_frames
         .into_iter()
         .map(|frame| {
             let delay_ms = delay_to_ms(frame.delay());
@@ -280,24 +346,33 @@ fn collect_tiff_ifd_offsets(bytes: &[u8]) -> Option<(bool, Vec<u32>)> {
 }
 
 #[cfg(feature = "tiff")]
-fn decode_tiff_pages(bytes: &[u8], location: &Location) -> Result<Vec<Image>, MagickError> {
+fn decode_tiff_pages(
+    bytes: &[u8],
+    location: &Location,
+    limits: &ResourceLimits,
+    start: Instant,
+) -> Result<Vec<Image>, MagickError> {
     let Some((little_endian, offsets)) = collect_tiff_ifd_offsets(bytes) else {
-        return decode_reader_sequence(bytes, location, Some(ImageFormat::Tiff));
+        return decode_reader_sequence(bytes, location, Some(ImageFormat::Tiff), limits, start);
     };
     if offsets.len() <= 1 {
-        return decode_reader_sequence(bytes, location, Some(ImageFormat::Tiff));
+        return decode_reader_sequence(bytes, location, Some(ImageFormat::Tiff), limits, start);
     }
+
+    limits.check_frame_count(offsets.len())?;
 
     // Decode each page by pointing the 8-byte TIFF header's first_ifd_offset to that page's IFD.
     let mut pages = Vec::with_capacity(offsets.len());
     for ifd_offset in offsets {
+        limits.check_deadline(start)?;
         let off_bytes =
             if little_endian { ifd_offset.to_le_bytes() } else { ifd_offset.to_be_bytes() };
         let patched = PatchedTiffReader { data: bytes, header_patch: off_bytes, pos: 0 };
         let mut reader = ImageReaderOptions::new(BufReader::new(patched));
         reader.set_format(ImageFormat::Tiff);
-        reader.no_limits();
+        reader.limits(limits.to_image_limits());
         let mut reader = wm_try!(reader.into_reader());
+        check_reader_layout(&mut reader, limits)?;
         let (pixels, mut metadata) = wm_try!(reader.decode());
         let exif = metadata.exif_metadata().unwrap_or(None);
         let xmp = metadata.xmp_metadata().unwrap_or(None);
@@ -374,7 +449,11 @@ fn is_jpeg2000_bytes(bytes: &[u8]) -> bool {
 }
 
 #[cfg(feature = "jpeg2000")]
-fn decode_jpeg2000(bytes: &[u8], location: &Location) -> Result<Image, MagickError> {
+fn decode_jpeg2000(
+    bytes: &[u8],
+    location: &Location,
+    limits: &ResourceLimits,
+) -> Result<Image, MagickError> {
     use hayro_jpeg2000::{ColorSpace, DecodeSettings, DecoderContext};
 
     let jp2 = hayro_jpeg2000::Image::new(bytes, &DecodeSettings::default())
@@ -389,6 +468,11 @@ fn decode_jpeg2000(bytes: &[u8], location: &Location) -> Result<Image, MagickErr
         ColorSpace::Unknown { num_channels } => (None, *num_channels),
         ColorSpace::Icc { profile, num_channels } => (Some(profile.clone()), *num_channels),
     };
+
+    // Validate dimensions, pixel area, and estimated decoded footprint BEFORE decoding.
+    let bpp = u64::from(num_color) + u64::from(has_alpha);
+    limits.check_dimensions(w, h, bpp.max(1))?;
+    limits.check_frame_count(1)?;
 
     let mut ctx = DecoderContext::default();
     let decoded =

@@ -406,7 +406,14 @@ mod tests {
             let mut frames = make_frames();
             encode_sequence(&mut frames, &loc, Some(FileFormat::Format(ImageFormat::Gif)), &mods)
                 .unwrap();
-            let decoded = crate::decode::decode_all(&loc, None, None).unwrap();
+            let decoded = crate::decode::decode_all(
+                &loc,
+                None,
+                None,
+                &crate::arg_parsers::ResourceLimits::default(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
             assert_eq!(decoded.len(), 3, "GIF should decode 3 frames");
             assert_eq!(decoded[0].pixels.to_rgba8().get_pixel(0, 0).0[0], 255);
             assert_eq!(decoded[1].pixels.to_rgba8().get_pixel(0, 0).0[1], 255);
@@ -419,7 +426,14 @@ mod tests {
             let loc = Location::Path(tmp_dir.path().join("anim.apng"));
             let mut frames = make_frames();
             encode_sequence(&mut frames, &loc, Some(FileFormat::Apng), &mods).unwrap();
-            let decoded = crate::decode::decode_all(&loc, None, None).unwrap();
+            let decoded = crate::decode::decode_all(
+                &loc,
+                None,
+                None,
+                &crate::arg_parsers::ResourceLimits::default(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
             assert_eq!(decoded.len(), 3, "APNG should decode 3 frames");
             assert_eq!(decoded[0].pixels.to_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
             assert_eq!(decoded[1].pixels.to_rgba8().get_pixel(0, 0).0, [0, 255, 0, 255]);
@@ -443,7 +457,14 @@ mod tests {
                 &lossless_mods,
             )
             .unwrap();
-            let decoded = crate::decode::decode_all(&loc, None, None).unwrap();
+            let decoded = crate::decode::decode_all(
+                &loc,
+                None,
+                None,
+                &crate::arg_parsers::ResourceLimits::default(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
             assert_eq!(decoded.len(), 3, "Animated WebP should decode 3 frames");
             assert_eq!(decoded[0].pixels.to_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
             assert_eq!(decoded[1].pixels.to_rgba8().get_pixel(0, 0).0, [0, 255, 0, 255]);
@@ -461,7 +482,14 @@ mod tests {
             ];
             encode_sequence(&mut pages, &loc, Some(FileFormat::Format(ImageFormat::Tiff)), &mods)
                 .unwrap();
-            let decoded = crate::decode::decode_all(&loc, None, None).unwrap();
+            let decoded = crate::decode::decode_all(
+                &loc,
+                None,
+                None,
+                &crate::arg_parsers::ResourceLimits::default(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
             assert_eq!(decoded.len(), 3, "Multi-page TIFF should decode 3 pages");
             assert_eq!((decoded[0].pixels.width(), decoded[0].pixels.height()), (8, 8));
             assert_eq!((decoded[1].pixels.width(), decoded[1].pixels.height()), (12, 6));

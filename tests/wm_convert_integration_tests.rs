@@ -941,3 +941,89 @@ fn test_stitching_tiling_and_parenthesis_stack_cli() {
         .expect("unbalanced paren test failed to execute");
     assert!(!bad.status.success());
 }
+
+#[test]
+fn test_server_side_security_limits_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+
+    // 1. Width limit rejects oversized canvas BEFORE allocation
+    let w_fail = Command::new(binary)
+        .args(["-limit", "width", "32", "canvas:size:100000x100000,solid,#000000", "null:"])
+        .output()
+        .expect("width limit test failed to execute");
+    assert!(!w_fail.status.success());
+    assert!(
+        String::from_utf8_lossy(&w_fail.stderr).contains("resource limit exceeded"),
+        "stderr: {}",
+        String::from_utf8_lossy(&w_fail.stderr)
+    );
+
+    // 2. Area limit rejects image exceeding pixel budget
+    let area_fail = Command::new(binary)
+        .args(["-limit", "area=50", "canvas:size:10x10,solid,#ffffff", "null:"])
+        .output()
+        .expect("area limit test failed to execute");
+    assert!(!area_fail.status.success());
+
+    // 3. File-size limit rejects input file larger than cap
+    let fs_fail = Command::new(binary)
+        .args(["-limit", "file-size", "10B", "./tests/sample.png", "null:"])
+        .output()
+        .expect("file-size limit test failed to execute");
+    assert!(!fs_fail.status.success());
+
+    // 4. Frames limit rejects runaway duplication
+    let fr_fail = Command::new(binary)
+        .args(["-limit", "frames", "2", "canvas:size:4x4,solid,#fff", "-duplicate", "3", "null:"])
+        .output()
+        .expect("frames limit test failed to execute");
+    assert!(!fr_fail.status.success());
+
+    // 5. Bounded thread pool & within-limit execution succeeds
+    let ok = Command::new(binary)
+        .args([
+            "-limit",
+            "thread",
+            "2",
+            "-limit",
+            "memory",
+            "32MiB",
+            "-limit",
+            "time",
+            "10s",
+            "./tests/sample.png",
+            "-resize",
+            "16x16",
+            "null:",
+        ])
+        .output()
+        .expect("bounded execution failed");
+    assert!(ok.status.success(), "stderr: {}", String::from_utf8_lossy(&ok.stderr));
+
+    // 6. WM_LIMIT_WIDTH env var enforced, and overridden by -limit width unlimited
+    let env_fail = Command::new(binary)
+        .env("WM_LIMIT_WIDTH", "4")
+        .args(["canvas:size:16x16,solid,#fff", "null:"])
+        .output()
+        .expect("env limit test failed");
+    assert!(!env_fail.status.success());
+
+    let env_override = Command::new(binary)
+        .env("WM_LIMIT_WIDTH", "4")
+        .args(["-limit", "width", "unlimited", "canvas:size:16x16,solid,#fff", "null:"])
+        .output()
+        .expect("env override test failed");
+    assert!(
+        env_override.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&env_override.stderr)
+    );
+
+    // 7. -list resource reports limit types
+    let list = Command::new(binary).args(["-list", "resource"]).output().expect("-list failed");
+    assert!(list.status.success());
+    let out = String::from_utf8_lossy(&list.stdout);
+    assert!(out.contains("memory") && out.contains("file-size") && out.contains("frames"));
+}

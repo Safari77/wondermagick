@@ -168,8 +168,23 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
                 println!("{a}");
             }
         }
+        Some("resource" | "limit" | "limits") => {
+            println!(
+                "Resource limits (default: unlimited unless WM_LIMIT_* env or -limit is set):"
+            );
+            println!("  memory     (WM_LIMIT_MEMORY)    max buffer/stack bytes, e.g. 256MiB");
+            println!("  width      (WM_LIMIT_WIDTH)     max image width in pixels, e.g. 8192");
+            println!("  height     (WM_LIMIT_HEIGHT)    max image height in pixels, e.g. 8192");
+            println!("  area       (WM_LIMIT_AREA)      max pixels per image, e.g. 32MP");
+            println!("  file-size  (WM_LIMIT_FILE_SIZE) max input file/stdin bytes, e.g. 25MiB");
+            println!("  frames     (WM_LIMIT_FRAMES)    max frames/pages/stack items, e.g. 100");
+            println!("  time       (WM_LIMIT_TIME)      max wall-clock duration, e.g. 10s");
+            println!("  thread     (WM_LIMIT_THREADS)   max Rayon worker threads, e.g. 4");
+        }
         _ => {
-            println!("Available -list categories: format, filter, compose, gravity, intent, alpha");
+            println!(
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource"
+            );
         }
     }
     std::process::exit(0);
