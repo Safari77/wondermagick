@@ -12,7 +12,7 @@ use crate::arg_parsers::{
     SamplingFactor, UnsharpenGeometry, parse_define, parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
-use crate::decode::decode_all;
+use crate::decode::{DecodeOptions, decode_all};
 use crate::image::Image;
 use crate::utils::filename::insert_suffix_before_extension_in_path;
 use crate::{arg_parse_err::ArgParseErr, arg_parsers::Filter};
@@ -924,6 +924,11 @@ impl ExecutionPlan {
             format: file.format,
             frame_select: None,
             delay_ms: self.modifiers.delay_ms,
+            decode_options: DecodeOptions {
+                density: self.modifiers.density,
+                units: self.modifiers.units,
+                background: self.modifiers.background,
+            },
             ops: self.global_ops.clone(),
         };
 
@@ -1012,6 +1017,7 @@ impl ExecutionPlan {
                         &file_plan.location,
                         file_plan.format,
                         file_plan.frame_select.as_ref(),
+                        file_plan.decode_options,
                         &self.limits,
                         start,
                     ));
@@ -1148,6 +1154,7 @@ pub struct FilePlan {
     pub format: Option<FileFormat>,
     pub frame_select: Option<FrameSelection>,
     pub delay_ms: Option<u32>,
+    pub decode_options: DecodeOptions,
     pub ops: Vec<Operation>,
 }
 

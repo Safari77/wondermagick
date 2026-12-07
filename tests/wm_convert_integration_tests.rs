@@ -1420,3 +1420,111 @@ fn test_nonplanar_dewarp_modes_and_debug_overlay_cli() {
             && out.contains("uniform-bg")
     );
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn test_svg_and_svgz_reading_cli() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let svg = concat!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16">"##,
+        r##"<rect x="0" y="0" width="12" height="16" fill="#ff0000"/>"##,
+        r##"<circle cx="18" cy="8" r="4" fill="#0000ff"/>"##,
+        r##"</svg>"##,
+    );
+    let svg_path = dir.path().join("graphic.svg");
+    std::fs::write(&svg_path, svg).expect("write graphic.svg");
+
+    // 1. Basic .svg -> .png preserves dimensions, colors, and transparent background
+    let png_out = dir.path().join("graphic.png");
+    let res = Command::new(binary)
+        .args([svg_path.to_str().unwrap(), png_out.to_str().unwrap()])
+        .output()
+        .expect("svg -> png failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let decoded = image::open(&png_out).expect("open graphic.png").to_rgba8();
+    assert_eq!((decoded.width(), decoded.height()), (24, 16));
+    assert_eq!(decoded.get_pixel(4, 8).0, [255, 0, 0, 255]);
+    assert_eq!(decoded.get_pixel(18, 8).0, [0, 0, 255, 255]);
+    assert_eq!(decoded.get_pixel(23, 0).0, [0, 0, 0, 0]);
+
+    // 2. -density 192 and -background white before input file rasterize at 2x with white bg
+    let scaled_out = dir.path().join("graphic_2x.png");
+    let res_scaled = Command::new(binary)
+        .args([
+            "-density",
+            "192",
+            "-background",
+            "white",
+            svg_path.to_str().unwrap(),
+            scaled_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("scaled svg -> png failed");
+    assert!(res_scaled.status.success(), "stderr: {}", String::from_utf8_lossy(&res_scaled.stderr));
+    let scaled = image::open(&scaled_out).expect("open graphic_2x.png").to_rgba8();
+    assert_eq!((scaled.width(), scaled.height()), (48, 32));
+    assert_eq!(scaled.get_pixel(47, 0).0, [255, 255, 255, 255]);
+
+    // 3. Explicit svg: prefix on extensionless file and stdin pipe
+    let raw_path = dir.path().join("vector_noext");
+    std::fs::write(&raw_path, svg).expect("write vector_noext");
+    let prefix_out = dir.path().join("prefix.png");
+    let res_prefix = Command::new(binary)
+        .args([&format!("svg:{}", raw_path.display()), prefix_out.to_str().unwrap()])
+        .output()
+        .expect("svg: prefix failed");
+    assert!(res_prefix.status.success(), "stderr: {}", String::from_utf8_lossy(&res_prefix.stderr));
+    let prefix_img = image::open(&prefix_out).expect("open prefix.png");
+    assert_eq!((prefix_img.width(), prefix_img.height()), (24, 16));
+
+    let stdin_out = dir.path().join("from_stdin.png");
+    let mut child = Command::new(binary)
+        .args(["-", stdin_out.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn wm-convert stdin");
+    child.stdin.take().unwrap().write_all(svg.as_bytes()).expect("write stdin svg");
+    let stdin_res = child.wait_with_output().expect("wait stdin");
+    assert!(stdin_res.status.success(), "stderr: {}", String::from_utf8_lossy(&stdin_res.stderr));
+    let stdin_img = image::open(&stdin_out).expect("open from_stdin.png");
+    assert_eq!((stdin_img.width(), stdin_img.height()), (24, 16));
+
+    // 4. Resource limit (-limit width) rejects SVG scaled beyond cap
+    let blocked_out = dir.path().join("blocked.png");
+    let res_limit = Command::new(binary)
+        .args([
+            "-limit",
+            "width",
+            "32",
+            "-density",
+            "192",
+            svg_path.to_str().unwrap(),
+            blocked_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("limit check run failed");
+    assert!(!res_limit.status.success(), "expected width limit error");
+    assert!(String::from_utf8_lossy(&res_limit.stderr).contains("width limit"));
+
+    // 5. SVG output encoding is cleanly rejected
+    let svg_out = dir.path().join("out.svg");
+    let res_enc = Command::new(binary)
+        .args(["./tests/sample.png", svg_out.to_str().unwrap()])
+        .output()
+        .expect("svg encode rejection run failed");
+    assert!(!res_enc.status.success());
+    assert!(String::from_utf8_lossy(&res_enc.stderr).contains("SVG encoding is not supported"));
+
+    // 6. -list format reports SVG
+    let list_fmt = Command::new(binary).args(["-list", "format"]).output().unwrap();
+    assert!(list_fmt.status.success());
+    assert!(String::from_utf8_lossy(&list_fmt.stdout).contains("SVG"));
+}

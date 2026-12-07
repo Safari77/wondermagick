@@ -35,7 +35,7 @@ pub fn supports_multi_frame_output(
         return true;
     }
     match explicit {
-        Some(FileFormat::IgnoreFile) | Some(FileFormat::Jpeg2000) => false,
+        Some(FileFormat::IgnoreFile) | Some(FileFormat::Jpeg2000) | Some(FileFormat::Svg) => false,
         Some(FileFormat::Apng) | Some(FileFormat::Pdf) => true,
         Some(FileFormat::Format(fmt)) => {
             matches!(fmt, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Tiff)
@@ -173,6 +173,9 @@ pub fn encode(
         Some(FileFormat::Pdf) => unreachable!("handled above"),
         Some(FileFormat::Jpeg2000) => {
             return Err(wm_err!("JPEG 2000 encoding is not supported (decoding only)"));
+        }
+        Some(FileFormat::Svg) => {
+            return Err(wm_err!("SVG encoding is not supported (decoding only)"));
         }
         Some(FileFormat::Format(fmt)) => Some(fmt),
         None => None,
@@ -316,6 +319,12 @@ fn choose_encoding_format(
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("apng")) {
             return Ok(ImageFormat::Png);
         }
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
+        {
+            return Err(wm_err!("SVG encoding is not supported (decoding only)"));
+        }
         if let Ok(format) = ImageFormat::from_path(path) {
             return Ok(format);
         }
@@ -433,6 +442,7 @@ mod tests {
                 &loc,
                 None,
                 None,
+                crate::decode::DecodeOptions::default(),
                 &crate::arg_parsers::ResourceLimits::default(),
                 std::time::Instant::now(),
             )
@@ -453,6 +463,7 @@ mod tests {
                 &loc,
                 None,
                 None,
+                crate::decode::DecodeOptions::default(),
                 &crate::arg_parsers::ResourceLimits::default(),
                 std::time::Instant::now(),
             )
@@ -484,6 +495,7 @@ mod tests {
                 &loc,
                 None,
                 None,
+                crate::decode::DecodeOptions::default(),
                 &crate::arg_parsers::ResourceLimits::default(),
                 std::time::Instant::now(),
             )
@@ -509,6 +521,7 @@ mod tests {
                 &loc,
                 None,
                 None,
+                crate::decode::DecodeOptions::default(),
                 &crate::arg_parsers::ResourceLimits::default(),
                 std::time::Instant::now(),
             )

@@ -51,6 +51,8 @@ pub enum FileFormat {
     Apng,
     /// JPEG 2000 input format (`jp2:`, `j2k:`, `j2c:`, `jpf:`).
     Jpeg2000,
+    /// Scalable Vector Graphics input format (`svg:`, `svgz:`).
+    Svg,
     /// Portable Document Format multi-page output (`pdf:out.pdf` or `out.pdf`).
     Pdf,
     /// Encoding operation is present but is a no-op. On the CLI this is "null:" passed as filename.
@@ -66,6 +68,7 @@ impl FileFormat {
             "null" => Self::IgnoreFile,
             "apng" => Self::Apng,
             "jp2" | "j2k" | "j2c" | "jpf" | "jpx" => Self::Jpeg2000,
+            "svg" | "svgz" => Self::Svg,
             "pdf" => Self::Pdf,
             _ => Self::Format(ImageFormat::from_extension(lowercase_prefix)?),
         };
@@ -703,6 +706,18 @@ mod tests {
         assert_eq!(
             parse_path_and_format(OsStr::new("apng:anim.png")),
             Some((OsString::from("anim.png"), FileFormat::Apng)),
+        );
+        assert_eq!(
+            parse_path_and_format(OsStr::new("svg:vector.dat")),
+            Some((OsString::from("vector.dat"), FileFormat::Svg)),
+        );
+        assert_eq!(
+            parse_path_and_format(OsStr::new("SVGZ:vector.gz")),
+            Some((OsString::from("vector.gz"), FileFormat::Svg)),
+        );
+        assert_eq!(
+            parse_path_and_format(OsStr::new("svg:-")),
+            Some((OsString::from("-"), FileFormat::Svg)),
         );
     }
 

@@ -5,17 +5,37 @@ use std::time::Instant;
 use image::{Delay, DynamicImage, ImageFormat, ImageReader, ImageReaderOptions};
 
 use crate::{
-    arg_parsers::{FileFormat, FrameSelection, Location, ResourceLimits},
+    arg_parsers::{
+        Color, Density, DensityUnits, FileFormat, FrameSelection, Location, ResourceLimits,
+    },
     error::MagickError,
     image::{FrameMeta, Image, InputProperties},
     wm_err, wm_try,
 };
 
+/// Input-time decode modifiers captured from CLI options preceding an input file.
+#[derive(Debug, Default, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "svg"),
+    expect(dead_code, reason = "decode options are currently consumed by the SVG decoder")
+)]
+pub struct DecodeOptions {
+    pub density: Option<Density>,
+    pub units: DensityUnits,
+    pub background: Option<Color>,
+}
+
 /// Decodes a single image (the first frame if the source is animated or multi-page).
 #[cfg(test)]
 pub fn decode(location: &Location, format: Option<FileFormat>) -> Result<Image, MagickError> {
-    let mut frames =
-        decode_all(location, format, None, &ResourceLimits::default(), Instant::now())?;
+    let mut frames = decode_all(
+        location,
+        format,
+        None,
+        DecodeOptions::default(),
+        &ResourceLimits::default(),
+        Instant::now(),
+    )?;
     frames.drain(..1).next().ok_or_else(|| wm_err!("decoded image contained no frames"))
 }
 
@@ -25,53 +45,37 @@ pub fn decode_all(
     location: &Location,
     format: Option<FileFormat>,
     frame_select: Option<&FrameSelection>,
+    options: DecodeOptions,
     limits: &ResourceLimits,
     start: Instant,
 ) -> Result<Vec<Image>, MagickError> {
     limits.check_deadline(start)?;
 
-    let explicit_format = match format {
+    let raw_bytes = match format {
         Some(FileFormat::IgnoreFile) => return Ok(vec![blank_image(location)]),
-        Some(FileFormat::Apng) => Some(ImageFormat::Png),
-        Some(FileFormat::Jpeg2000) => {
-            #[cfg(feature = "jpeg2000")]
-            {
-                let raw_bytes = read_location_bytes(location, limits)?;
-                return Ok(vec![decode_jpeg2000(&raw_bytes, location, limits)?]);
-            }
-            #[cfg(not(feature = "jpeg2000"))]
-            return Err(wm_err!("JPEG 2000 support is disabled at compile time"));
-        }
         Some(FileFormat::Pdf) => {
             return Err(wm_err!(
                 "PDF input decoding is not supported (multi-page PDF export only)"
             ));
         }
-        Some(FileFormat::Format(fmt)) => Some(fmt),
-        None => None,
-    };
-
-    let raw_bytes = read_location_bytes(location, limits)?;
-    #[cfg(feature = "jpeg2000")]
-    if explicit_format.is_none() && is_jpeg2000_bytes(&raw_bytes) {
-        return Ok(vec![decode_jpeg2000(&raw_bytes, location, limits)?]);
-    }
-
-    let detected_format = match explicit_format {
-        Some(fmt) => Some(fmt),
-        None => {
-            let mut probe = ImageReaderOptions::new(Cursor::new(raw_bytes.as_slice()));
-            probe = wm_try!(probe.with_guessed_format());
-            probe.format()
+        #[cfg(not(feature = "jpeg2000"))]
+        Some(FileFormat::Jpeg2000) => {
+            return Err(wm_err!("JPEG 2000 support is disabled at compile time"));
         }
+        #[cfg(not(feature = "svg"))]
+        Some(FileFormat::Svg) => {
+            let _ = options;
+            return Err(wm_err!("SVG support is disabled at compile time"));
+        }
+        _ => read_location_bytes(location, limits)?,
     };
 
-    let mut frames = match detected_format {
-        #[cfg(feature = "tiff")]
-        Some(ImageFormat::Tiff) => decode_tiff_pages(&raw_bytes, location, limits, start)?,
-        #[cfg(feature = "png")]
-        Some(ImageFormat::Png) => decode_png_or_apng(&raw_bytes, location, limits, start)?,
-        _ => decode_reader_sequence(&raw_bytes, location, detected_format, limits, start)?,
+    let mut frames = match format {
+        #[cfg(feature = "jpeg2000")]
+        Some(FileFormat::Jpeg2000) => vec![decode_jpeg2000(&raw_bytes, location, limits)?],
+        #[cfg(feature = "svg")]
+        Some(FileFormat::Svg) => vec![decode_svg(&raw_bytes, location, options, limits)?],
+        _ => decode_auto(&raw_bytes, location, format, options, limits, start)?,
     };
 
     if frames.is_empty() {
@@ -93,6 +97,49 @@ pub fn decode_all(
 
     limits.check_deadline(start)?;
     Ok(frames)
+}
+
+fn decode_auto(
+    raw_bytes: &[u8],
+    location: &Location,
+    format: Option<FileFormat>,
+    options: DecodeOptions,
+    limits: &ResourceLimits,
+    start: Instant,
+) -> Result<Vec<Image>, MagickError> {
+    let explicit_format = match format {
+        Some(FileFormat::Apng) => Some(ImageFormat::Png),
+        Some(FileFormat::Format(fmt)) => Some(fmt),
+        _ => None,
+    };
+
+    #[cfg(feature = "jpeg2000")]
+    if explicit_format.is_none() && is_jpeg2000_bytes(raw_bytes) {
+        return Ok(vec![decode_jpeg2000(raw_bytes, location, limits)?]);
+    }
+    #[cfg(feature = "svg")]
+    if explicit_format.is_none() && is_svg_input(location, raw_bytes) {
+        return Ok(vec![decode_svg(raw_bytes, location, options, limits)?]);
+    }
+    #[cfg(not(feature = "svg"))]
+    let _ = options;
+
+    let detected_format = match explicit_format {
+        Some(fmt) => Some(fmt),
+        None => {
+            let mut probe = ImageReaderOptions::new(Cursor::new(raw_bytes));
+            probe = wm_try!(probe.with_guessed_format());
+            probe.format()
+        }
+    };
+
+    match detected_format {
+        #[cfg(feature = "tiff")]
+        Some(ImageFormat::Tiff) => decode_tiff_pages(raw_bytes, location, limits, start),
+        #[cfg(feature = "png")]
+        Some(ImageFormat::Png) => decode_png_or_apng(raw_bytes, location, limits, start),
+        _ => decode_reader_sequence(raw_bytes, location, detected_format, limits, start),
+    }
 }
 
 fn read_location_bytes(
@@ -546,6 +593,155 @@ fn decode_jpeg2000(
     })
 }
 
+#[cfg(feature = "svg")]
+fn shared_svg_fontdb() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static FONTDB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
+        std::sync::OnceLock::new();
+    FONTDB.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        std::sync::Arc::new(db)
+    })
+}
+
+#[cfg(feature = "svg")]
+fn svg_may_contain_text(bytes: &[u8]) -> bool {
+    is_gzip_bytes(bytes)
+        || bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"<text"))
+        || bytes.windows(8).any(|w| w.eq_ignore_ascii_case(b"<!entity"))
+}
+
+#[cfg(feature = "svg")]
+fn is_svg_input(location: &Location, bytes: &[u8]) -> bool {
+    let has_svg_ext = matches!(
+        location,
+        Location::Path(path)
+            if path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz")
+            })
+    );
+    has_svg_ext || is_svg_bytes(bytes) || is_gzip_bytes(bytes)
+}
+
+#[cfg(feature = "svg")]
+fn is_svg_bytes(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let Some(first) = bytes.iter().position(|b| !b.is_ascii_whitespace()) else {
+        return false;
+    };
+    let trimmed = &bytes[first..];
+    if !trimmed.starts_with(b"<") {
+        return false;
+    }
+    let window = &trimmed[..trimmed.len().min(8192)];
+    window.windows(5).any(|w| {
+        &w[0..4] == b"<svg" && matches!(w[4], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/' | b':')
+    })
+}
+
+#[cfg(feature = "svg")]
+fn is_gzip_bytes(bytes: &[u8]) -> bool {
+    // RFC 1952 gzip stream: 2-byte magic (0x1F 0x8B), compression method 8 (DEFLATE),
+    // and minimum length of 18 bytes (10-byte header + 8-byte trailer).
+    bytes.len() >= 18 && bytes.starts_with(&[0x1F, 0x8B, 0x08])
+}
+
+#[cfg(feature = "svg")]
+fn decode_svg(
+    bytes: &[u8],
+    location: &Location,
+    options: DecodeOptions,
+    limits: &ResourceLimits,
+) -> Result<Image, MagickError> {
+    const CSS_DEFAULT_DPI: f32 = 96.0;
+
+    let mut usvg_opt = if svg_may_contain_text(bytes) {
+        resvg::usvg::Options {
+            fontdb: std::sync::Arc::clone(shared_svg_fontdb()),
+            ..resvg::usvg::Options::default()
+        }
+    } else {
+        resvg::usvg::Options::default()
+    };
+    // Prevent SVGs from reading arbitrary local files via external `<image href="...">`
+    // while still supporting inline `data:` URIs.
+    usvg_opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
+
+    let tree = resvg::usvg::Tree::from_data(bytes, &usvg_opt)
+        .map_err(|e| wm_err!("failed to parse SVG image: {e}"))?;
+
+    let (scale_x, scale_y) = match options.density {
+        Some(density) => {
+            let factor = match options.units {
+                DensityUnits::PixelsPerCentimeter => 2.54 / CSS_DEFAULT_DPI,
+                DensityUnits::PixelsPerInch | DensityUnits::Undefined => 1.0 / CSS_DEFAULT_DPI,
+            };
+            (f32::from(density.x) * factor, f32::from(density.y) * factor)
+        }
+        None => (1.0, 1.0),
+    };
+
+    let tree_size = tree.size();
+    let raw_w = f64::from(tree_size.width()) * f64::from(scale_x);
+    let raw_h = f64::from(tree_size.height()) * f64::from(scale_y);
+    if !raw_w.is_finite() || !raw_h.is_finite() || raw_w <= 0.0 || raw_h <= 0.0 {
+        return Err(wm_err!("SVG image has invalid or empty dimensions"));
+    }
+
+    let target_w_f = raw_w.round().max(1.0);
+    let target_h_f = raw_h.round().max(1.0);
+    if target_w_f > f64::from(u32::MAX) || target_h_f > f64::from(u32::MAX) {
+        return Err(wm_err!("SVG target dimensions exceed supported range"));
+    }
+    // Range verified above: finite, >= 1.0, and <= u32::MAX.
+    let width = target_w_f as u32;
+    let height = target_h_f as u32;
+
+    // Validate dimensions, pixel area, and estimated RGBA8 footprint BEFORE allocating pixmap.
+    limits.check_dimensions(width, height, 4)?;
+    limits.check_frame_count(1)?;
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| wm_err!("failed to allocate {width}x{height} pixmap for SVG"))?;
+
+    if let Some(bg) = options.background {
+        let [r, g, b, a] = bg.to_rgba8();
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(r, g, b, a));
+    }
+
+    let transform = resvg::tiny_skia::Transform::from_scale(
+        width as f32 / tree_size.width(),
+        height as f32 / tree_size.height(),
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    let buf_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| wm_err!("SVG pixel buffer size overflow"))?;
+    let mut rgba = Vec::with_capacity(buf_len);
+    for px in pixmap.pixels() {
+        let c = px.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+
+    let pixels = DynamicImage::ImageRgba8(
+        image::RgbaImage::from_raw(width, height, rgba)
+            .ok_or_else(|| wm_err!("failed to build image buffer from rendered SVG"))?,
+    );
+    let color_type = pixels.color().into();
+
+    Ok(Image {
+        format: None,
+        exif: None,
+        xmp: None,
+        icc: None,
+        pixels,
+        properties: InputProperties { filename: location.to_filename(), color_type },
+        animation: FrameMeta::default(),
+    })
+}
+
 pub fn blank_image(location: &Location) -> Image {
     Image {
         format: None,
@@ -558,5 +754,192 @@ pub fn blank_image(location: &Location) -> Image {
             color_type: image::ExtendedColorType::Rgb8,
         },
         animation: FrameMeta::default(),
+    }
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod svg_tests {
+    use super::*;
+
+    /// Wraps `payload` (<= 65535 bytes) in a valid RFC 1952 gzip stream using a stored DEFLATE block.
+    fn gzip_stored(payload: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(payload.len()).expect("test payload fits in one stored block");
+        let nlen = !len;
+
+        // Standard IEEE 802.3 CRC-32
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in payload {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        crc = !crc;
+
+        let mut out = Vec::with_capacity(10 + 5 + payload.len() + 8);
+        // Gzip header: ID1, ID2, CM=DEFLATE, FLG=0, MTIME=0, XFL=0, OS=255
+        out.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF]);
+        // Stored DEFLATE final block: BFINAL=1, BTYPE=00
+        out.push(0x01);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(payload);
+        // Gzip trailer: CRC32 + ISIZE
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out
+    }
+
+    const SAMPLE_SVG: &str = concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">"#,
+        r#"<rect x="0" y="0" width="10" height="10" fill="rgb(255,0,0)"/>"#,
+        r#"<rect x="10" y="0" width="5" height="10" fill="rgb(0,255,0)" fill-opacity="0.5"/>"#,
+        r#"</svg>"#,
+    );
+
+    #[test]
+    fn detects_svg_bytes_and_rejects_non_svg() {
+        assert!(is_svg_bytes(SAMPLE_SVG.as_bytes()));
+        assert!(is_svg_bytes(
+            b"\xEF\xBB\xBF  \n<?xml version=\"1.0\"?>\n<!-- hi --><svg width=\"1\" height=\"1\"/>"
+        ));
+        assert!(is_svg_bytes(b"<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\"/>"));
+        assert!(!is_svg_bytes(b""));
+        assert!(!is_svg_bytes(b"\x89PNG\r\n\x1a\n"));
+        assert!(!is_svg_bytes(b"\xFF\xD8\xFF\xE0"));
+        assert!(!is_svg_bytes(b"<html><body>not an svg</body></html>"));
+        assert!(!is_svg_bytes(b"plain text mentioning <svg width=\"1\"/>"));
+    }
+
+    #[test]
+    fn decodes_svg_with_straight_alpha_demultiplication() {
+        let img = decode_svg(
+            SAMPLE_SVG.as_bytes(),
+            &Location::Path("sample.svg".into()),
+            DecodeOptions::default(),
+            &ResourceLimits::default(),
+        )
+        .expect("SVG decode should succeed");
+
+        let rgba = img.pixels.to_rgba8();
+        assert_eq!((rgba.width(), rgba.height()), (20, 10));
+        // Opaque red region
+        assert_eq!(rgba.get_pixel(5, 5).0, [255, 0, 0, 255]);
+        // Semi-transparent green must be unpremultiplied (green ~255, alpha ~128)
+        let semi = rgba.get_pixel(12, 5).0;
+        assert_eq!(semi[0], 0);
+        assert!(semi[1] >= 250, "expected unpremultiplied green ~255, got {semi:?}");
+        assert_eq!(semi[2], 0);
+        assert!((126..=129).contains(&semi[3]), "expected alpha ~128, got {semi:?}");
+        // Unpainted region remains transparent
+        assert_eq!(rgba.get_pixel(18, 5).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn decodes_svg_with_density_units_and_background() {
+        // 192x96 PPI => 2x width, 1x height; opaque blue background
+        let opts = DecodeOptions {
+            density: Some(Density { x: 192, y: 96 }),
+            units: DensityUnits::PixelsPerInch,
+            background: Some(Color::from_rgba8(10, 20, 240, 255)),
+        };
+        let img = decode_svg(
+            SAMPLE_SVG.as_bytes(),
+            &Location::Path("scaled.svg".into()),
+            opts,
+            &ResourceLimits::default(),
+        )
+        .expect("scaled SVG decode should succeed");
+
+        let rgba = img.pixels.to_rgba8();
+        assert_eq!((rgba.width(), rgba.height()), (40, 10));
+        assert_eq!(rgba.get_pixel(5, 5).0, [255, 0, 0, 255]);
+        assert_eq!(rgba.get_pixel(38, 5).0, [10, 20, 240, 255]);
+
+        // PixelsPerCentimeter: 96 PPCM => 96 * 2.54 / 96 = 2.54x scale
+        let ppcm_opts = DecodeOptions {
+            density: Some(Density { x: 96, y: 96 }),
+            units: DensityUnits::PixelsPerCentimeter,
+            background: None,
+        };
+        let ppcm_img = decode_svg(
+            SAMPLE_SVG.as_bytes(),
+            &Location::Path("metric.svg".into()),
+            ppcm_opts,
+            &ResourceLimits::default(),
+        )
+        .expect("PPCM SVG decode should succeed");
+        assert_eq!((ppcm_img.pixels.width(), ppcm_img.pixels.height()), (51, 25));
+    }
+
+    #[test]
+    fn decodes_gzipped_svgz_via_extension_and_magic_bytes() {
+        let svgz = gzip_stored(SAMPLE_SVG.as_bytes());
+        assert!(is_gzip_bytes(&svgz));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let no_ext_path = dir.path().join("vector_blob");
+        std::fs::write(&no_ext_path, &svgz).expect("write svgz");
+
+        let frames = decode_all(
+            &Location::Path(no_ext_path),
+            None,
+            None,
+            DecodeOptions::default(),
+            &ResourceLimits::default(),
+            Instant::now(),
+        )
+        .expect("extensionless SVGZ should auto-detect and decode");
+
+        assert_eq!(frames.len(), 1);
+        let rgba = frames[0].pixels.to_rgba8();
+        assert_eq!((rgba.width(), rgba.height()), (20, 10));
+        assert_eq!(rgba.get_pixel(5, 5).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn enforces_resource_limits_before_svg_rasterization() {
+        let huge_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"/>"#;
+        let limits = ResourceLimits { max_width: Some(1024), ..ResourceLimits::default() };
+        let err = decode_svg(
+            huge_svg,
+            &Location::Path("huge.svg".into()),
+            DecodeOptions::default(),
+            &limits,
+        )
+        .expect_err("oversized SVG must be rejected by width limit");
+        assert!(err.0.contains("width limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn rejects_invalid_svg_and_blocks_external_file_href() {
+        let bad = decode_svg(
+            b"<svg><unclosed>",
+            &Location::Path("bad.svg".into()),
+            DecodeOptions::default(),
+            &ResourceLimits::default(),
+        );
+        assert!(bad.is_err());
+
+        // Create a solid green PNG on disk and reference it from an SVG <image href="...">.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret_png = dir.path().join("secret.png");
+        let green = image::RgbImage::from_pixel(8, 8, image::Rgb([0, 255, 0]));
+        green.save(&secret_png).expect("save secret.png");
+
+        let svg_with_ext_ref = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="{}" width="8" height="8"/></svg>"#,
+            secret_png.display()
+        );
+        let img = decode_svg(
+            svg_with_ext_ref.as_bytes(),
+            &Location::Path(dir.path().join("ref.svg")),
+            DecodeOptions::default(),
+            &ResourceLimits::default(),
+        )
+        .expect("SVG with ignored external href should still decode");
+
+        // External file must NOT be loaded, so canvas stays transparent.
+        assert_eq!(img.pixels.to_rgba8().get_pixel(4, 4).0, [0, 0, 0, 0]);
     }
 }

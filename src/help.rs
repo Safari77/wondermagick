@@ -53,6 +53,8 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("      PNM  rw-   Portable Anymap (PBM/PGM/PPM/PAM)");
             #[cfg(feature = "qoi")]
             println!("      QOI  rw-   Quite OK Image");
+            #[cfg(feature = "svg")]
+            println!("      SVG  r--   Scalable Vector Graphics (SVG / SVGZ)");
             #[cfg(feature = "tga")]
             println!("      TGA  rw-   Truevision Targa");
             #[cfg(feature = "tiff")]
