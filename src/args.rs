@@ -502,7 +502,7 @@ impl Arg {
                 "perspective dewarp / projective homography (auto[,margin=px] | 8 quad coords TL,TR,BR,BL | 16 src->dst coords[,size=WxH][,interp=bicubic|bilinear|nearest])"
             }
             Arg::Dewarp => {
-                "non-planar document reconstruction (auto|contour|fold|book|mesh[,size=WxH][,aspect=a4|letter|W:H][,interp=...][,grid=32][,margin=px][,de-shadow][,debug=overlay])"
+                "non-planar document reconstruction (auto|contour|fold|book|mesh[,fit=paper|exact][,size=WxH][,aspect=a4|letter|W:H][,interp=...][,grid=32][,margin=px][,de-shadow][,debug=overlay])"
             }
         }
     }

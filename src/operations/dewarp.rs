@@ -103,10 +103,34 @@ impl DewarpAspect {
     }
 }
 
+/// How strictly `-dewarp` tracks the raw foreground pixel contour vs. fitting a regularized paper shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContourFit {
+    /// Default: convex-hull max-area corners + robust IRLS paper-edge curves (straight / smooth cubic / V-hinge)
+    /// that bridge cleanly over dark blobs, shadows, fingers, or stains touching the paper edges.
+    #[default]
+    Paper,
+    /// Follow the raw pixel-level foreground contour closely.
+    Exact,
+}
+
+impl ContourFit {
+    pub fn parse(s: &str) -> Result<Self, ArgParseErr> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "paper" | "smooth" | "regularized" | "auto" => Ok(Self::Paper),
+            "exact" | "strict" | "raw" => Ok(Self::Exact),
+            other => Err(ArgParseErr::with_msg(format!(
+                "unsupported dewarp fit `{other}` (expected: paper, exact)"
+            ))),
+        }
+    }
+}
+
 /// Configuration for `-dewarp`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DewarpConfig {
     pub mode: DewarpMode,
+    pub contour_fit: ContourFit,
     pub output_size: Option<(u32, u32)>,
     pub aspect: DewarpAspect,
     pub interp: PerspectiveInterp,
@@ -126,6 +150,7 @@ impl Default for DewarpConfig {
     fn default() -> Self {
         Self {
             mode: DewarpMode::Auto,
+            contour_fit: ContourFit::Paper,
             output_size: None,
             aspect: DewarpAspect::Auto,
             interp: PerspectiveInterp::Bicubic,
@@ -156,6 +181,9 @@ impl DewarpConfig {
                 match key.as_str() {
                     "mode" | "method" => {
                         cfg.mode = DewarpMode::parse(val)?;
+                    }
+                    "fit" | "contour-fit" | "contour_fit" => {
+                        cfg.contour_fit = ContourFit::parse(val)?;
                     }
                     "size" | "output" => {
                         let (w_s, h_s) = val
@@ -219,7 +247,7 @@ impl DewarpConfig {
                     }
                     other => {
                         return Err(ArgParseErr::with_msg(format!(
-                            "unknown dewarp option `{other}` (expected: mode, size, aspect, interp, grid, margin, de-shadow, debug)"
+                            "unknown dewarp option `{other}` (expected: mode, fit, size, aspect, interp, grid, margin, de-shadow, debug)"
                         )));
                     }
                 }
@@ -230,6 +258,9 @@ impl DewarpConfig {
                     }
                     "debug" | "debug-overlay" => {
                         cfg.debug_overlay = true;
+                    }
+                    "exact-contour" | "strict-contour" => {
+                        cfg.contour_fit = ContourFit::Exact;
                     }
                     _ if idx == 0 => {
                         cfg.mode = DewarpMode::parse(token)?;
@@ -587,7 +618,7 @@ pub fn dewarp(image: &mut Image, config: &DewarpConfig) -> Result<(), MagickErro
     let mut contour = match config.mode {
         DewarpMode::Book => None,
         DewarpMode::Auto | DewarpMode::Contour | DewarpMode::Fold | DewarpMode::Mesh => {
-            detect_paper_contour(&work_rgb, src_w, src_h)
+            detect_paper_contour(&work_rgb, src_w, src_h, config.contour_fit)
         }
     };
     if let Some(c) = contour.as_mut() {
@@ -727,7 +758,12 @@ fn resolve_output_dimensions(natural_w: f64, natural_h: f64, config: &DewarpConf
 // 1. Border-Calibrated OKLab Page Segmentation & Curved Contour Tracing
 // =============================================================================
 
-fn detect_paper_contour(work_rgb: &RgbImage, full_w: u32, full_h: u32) -> Option<PaperContour> {
+fn detect_paper_contour(
+    work_rgb: &RgbImage,
+    full_w: u32,
+    full_h: u32,
+    contour_fit: ContourFit,
+) -> Option<PaperContour> {
     let (ww, wh) = work_rgb.dimensions();
     let w = ww as usize;
     let h = wh as usize;
@@ -830,12 +866,12 @@ fn detect_paper_contour(work_rgb: &RgbImage, full_w: u32, full_h: u32) -> Option
     // Gently smooth 1-pixel staircase steps while keeping sharp corners & fold notches intact
     let smoothed = smooth_closed_polyline(&raw_loop, 2);
 
-    // Split closed contour into 4 ordered curved sides [TL->TR, TR->BR, BL->BR, TL->BL]
+    // Split closed contour into 4 ordered sides [TL->TR, TR->BR, BL->BR, TL->BL]
     let sx = f64::from(full_w - 1) / f64::from(ww - 1);
     let sy = f64::from(full_h - 1) / f64::from(wh - 1);
     let scaled: Vec<Pt> = smoothed.into_iter().map(|p| Pt::new(p.x * sx, p.y * sy)).collect();
 
-    split_contour_into_four_sides(&scaled)
+    split_contour_into_four_sides(&scaled, contour_fit)
 }
 
 fn median_f32(vals: &mut [f32]) -> f32 {
@@ -1093,8 +1129,355 @@ fn smooth_closed_polyline(pts: &[Pt], radius: usize) -> Vec<Pt> {
     out
 }
 
-/// Splits an ordered closed paper boundary loop into 4 curved arc-length sides `[top, bottom, left, right]`.
-fn split_contour_into_four_sides(loop_pts: &[Pt]) -> Option<PaperContour> {
+/// Computes the 2D convex hull of `pts` via Andrew's monotone chain, returning indices into `pts`
+/// ordered clockwise in image coordinates (`+y` down).
+fn convex_hull_indices(pts: &[Pt]) -> Vec<usize> {
+    if pts.len() <= 3 {
+        return (0..pts.len()).collect();
+    }
+
+    let mut order: Vec<usize> = (0..pts.len()).collect();
+    order.sort_by(|&a, &b| {
+        pts[a].x.total_cmp(&pts[b].x).then_with(|| pts[a].y.total_cmp(&pts[b].y))
+    });
+
+    let cross =
+        |o: Pt, a: Pt, b: Pt| -> f64 { (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x) };
+
+    let mut lower = Vec::new();
+    for &idx in &order {
+        while lower.len() >= 2
+            && cross(pts[lower[lower.len() - 2]], pts[lower[lower.len() - 1]], pts[idx]) <= 0.0
+        {
+            lower.pop();
+        }
+        lower.push(idx);
+    }
+
+    let mut upper = Vec::new();
+    for &idx in order.iter().rev() {
+        while upper.len() >= 2
+            && cross(pts[upper[upper.len() - 2]], pts[upper[upper.len() - 1]], pts[idx]) <= 0.0
+        {
+            upper.pop();
+        }
+        upper.push(idx);
+    }
+
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+
+    // Ensure clockwise orientation in image coordinates (+y down -> signed area > 0)
+    let m = lower.len();
+    let mut area = 0.0;
+    for i in 0..m {
+        let a = pts[lower[i]];
+        let b = pts[lower[(i + 1) % m]];
+        area += a.x * b.y - b.x * a.y;
+    }
+    if area < 0.0 {
+        lower.reverse();
+    }
+    lower
+}
+
+#[inline]
+fn quad_area(a: Pt, b: Pt, c: Pt, d: Pt) -> f64 {
+    0.5 * ((a.x * b.y - b.x * a.y)
+        + (b.x * c.y - c.x * b.y)
+        + (c.x * d.y - d.x * c.y)
+        + (d.x * a.y - a.x * d.y))
+        .abs()
+}
+
+/// Finds the 4 dominant paper corners on the convex hull by maximizing inscribed quadrilateral area,
+/// ordered canonically as `[TL, TR, BR, BL]` in clockwise contour order.
+fn find_paper_corners_on_hull(ordered: &[Pt]) -> Option<[usize; 4]> {
+    let hull = convex_hull_indices(ordered);
+    let h = hull.len();
+    if h < 4 {
+        return None;
+    }
+
+    // Initialize with 4 evenly spaced hull vertices, then greedily maximize quad area
+    let mut q = [0usize, h / 4, h / 2, (3 * h) / 4];
+
+    for _pass in 0..4 {
+        let mut improved = false;
+        for slot in 0..4 {
+            let prev = q[(slot + 3) % 4];
+            let next = q[(slot + 1) % 4];
+            let mut best_pos = q[slot];
+            let mut best_area = quad_area(
+                ordered[hull[q[0]]],
+                ordered[hull[q[1]]],
+                ordered[hull[q[2]]],
+                ordered[hull[q[3]]],
+            );
+
+            let mut cand = (prev + 1) % h;
+            while cand != next {
+                let mut trial = q;
+                trial[slot] = cand;
+                let area = quad_area(
+                    ordered[hull[trial[0]]],
+                    ordered[hull[trial[1]]],
+                    ordered[hull[trial[2]]],
+                    ordered[hull[trial[3]]],
+                );
+                if area > best_area + 1e-6 {
+                    best_area = area;
+                    best_pos = cand;
+                    improved = true;
+                }
+                cand = (cand + 1) % h;
+            }
+            q[slot] = best_pos;
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    // Map hull positions back to indices in `ordered` and sort into cyclic order along `ordered`
+    let mut contour_idxs = [hull[q[0]], hull[q[1]], hull[q[2]], hull[q[3]]];
+    contour_idxs.sort_unstable();
+    // Reject duplicates
+    if contour_idxs.windows(2).any(|w| w[0] == w[1]) {
+        return None;
+    }
+
+    // Rotate so index 0 is Top-Left (minimizing x + y) while preserving clockwise contour order
+    let tl_slot = (0..4)
+        .min_by(|&a, &b| {
+            let pa = ordered[contour_idxs[a]];
+            let pb = ordered[contour_idxs[b]];
+            (pa.x + pa.y).total_cmp(&(pb.x + pb.y))
+        })
+        .unwrap_or(0);
+
+    Some([
+        contour_idxs[tl_slot],
+        contour_idxs[(tl_slot + 1) % 4],
+        contour_idxs[(tl_slot + 2) % 4],
+        contour_idxs[(tl_slot + 3) % 4],
+    ])
+}
+
+/// Evaluates an endpoint-pinned V-hinge basis function `tri(t; t_fold)` in `[0, 1]`.
+#[inline]
+fn eval_hinge_basis(t: f64, t_fold: f64) -> f64 {
+    if t <= t_fold {
+        if t_fold > 1e-9 { t / t_fold } else { 0.0 }
+    } else if 1.0 - t_fold > 1e-9 {
+        (1.0 - t) / (1.0 - t_fold)
+    } else {
+        0.0
+    }
+}
+
+/// Fits a regularized paper-shape edge curve (`straight`, smooth endpoint-pinned cubic
+/// `t(1-t)(a + b*t)`, or 2-segment V-hinge) to a raw traced side, using outer-envelope binning
+/// and asymmetric IRLS so localized inward bites (blobs, stains, shadows, fingers on page margins)
+/// are bridged smoothly instead of carved into.
+fn fit_paper_edge(raw_side: &[Pt], page_centroid: Pt) -> ArcCurve {
+    if raw_side.len() < 3 {
+        return ArcCurve::from_polyline(raw_side, CURVE_SAMPLES);
+    }
+
+    let p0 = raw_side[0];
+    let p1 = *raw_side.last().unwrap();
+    let dx = p1.x - p0.x;
+    let dy = p1.y - p0.y;
+    let chord = (dx * dx + dy * dy).sqrt();
+    if chord < 4.0 {
+        return ArcCurve::from_polyline(raw_side, CURVE_SAMPLES);
+    }
+
+    let tx = dx / chord;
+    let ty = dy / chord;
+    let mid = p0.lerp(p1, 0.5);
+    // Outward unit normal points AWAY from page_centroid (d > 0 = outward, d < 0 = inward bite)
+    let mut nx = -ty;
+    let mut ny = tx;
+    if (mid.x - page_centroid.x) * nx + (mid.y - page_centroid.y) * ny < 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+
+    // Bin edge samples along t in [0, 1] and keep the outermost point (max d) per bin to strip overhangs
+    const BINS: usize = 64;
+    let mut bin_t = [0.0f64; BINS];
+    let mut bin_d = [f64::NEG_INFINITY; BINS];
+
+    for &p in raw_side {
+        let rx = p.x - p0.x;
+        let ry = p.y - p0.y;
+        let t = (rx * tx + ry * ty) / chord;
+        if !(-0.02..=1.02).contains(&t) {
+            continue;
+        }
+        let tc = t.clamp(0.0, 1.0);
+        let d = rx * nx + ry * ny;
+        let b = ((tc * (BINS - 1) as f64).round() as usize).min(BINS - 1);
+        if d > bin_d[b] {
+            bin_d[b] = d;
+            bin_t[b] = tc;
+        }
+    }
+
+    let samples: Vec<(f64, f64)> =
+        (0..BINS).filter(|&b| bin_d[b].is_finite()).map(|b| (bin_t[b], bin_d[b])).collect();
+
+    if samples.len() < 6 {
+        return ArcCurve::from_polyline(&[p0, p1], CURVE_SAMPLES);
+    }
+
+    let tol = (chord * 0.022).clamp(2.5, 10.0);
+
+    // 1. Model 1: Straight paper edge check (Occam's razor — prevents carving into margin blobs!)
+    // If >= 58% of edge bins sit cleanly on the straight chord and <= 15% bulge outward, keep straight.
+    let straight_inliers = samples.iter().filter(|&&(_, d)| d.abs() <= tol).count();
+    let outward_bulge = samples.iter().filter(|&&(_, d)| d > tol * 1.4).count();
+    let n_samp = samples.len();
+    if straight_inliers * 100 >= n_samp * 58 && outward_bulge * 100 <= n_samp * 15 {
+        return ArcCurve::from_polyline(&[p0, p1], CURVE_SAMPLES);
+    }
+
+    // 2. Model 2: Endpoint-pinned smooth cubic `d(t) = t * (1 - t) * (a + b * t)` via asymmetric IRLS
+    let mut weights = vec![1.0f64; n_samp];
+    let mut a_coeff = 0.0f64;
+    let mut b_coeff = 0.0f64;
+
+    for iter in 0..7 {
+        let mut s00 = 1e-6;
+        let mut s01 = 0.0;
+        let mut s11 = 1e-6;
+        let mut r0 = 0.0;
+        let mut r1 = 0.0;
+
+        for (idx, &(t, d)) in samples.iter().enumerate() {
+            let w = weights[idx];
+            let phi0 = t * (1.0 - t);
+            let phi1 = phi0 * t;
+            s00 += w * phi0 * phi0;
+            s01 += w * phi0 * phi1;
+            s11 += w * phi1 * phi1;
+            r0 += w * phi0 * d;
+            r1 += w * phi1 * d;
+        }
+        let det = s00 * s11 - s01 * s01;
+        if det.abs() < 1e-12 {
+            break;
+        }
+        a_coeff = (s11 * r0 - s01 * r1) / det;
+        b_coeff = (-s01 * r0 + s00 * r1) / det;
+
+        if iter < 6 {
+            let mut abs_res: Vec<f32> = samples
+                .iter()
+                .map(|&(t, d)| {
+                    let pred = t * (1.0 - t) * (a_coeff + b_coeff * t);
+                    (d - pred).abs() as f32
+                })
+                .collect();
+            let scale = (f64::from(median_f32(&mut abs_res)) * 1.4826).max(tol * 0.5);
+
+            for (idx, &(t, d)) in samples.iter().enumerate() {
+                let pred = t * (1.0 - t) * (a_coeff + b_coeff * t);
+                let res = d - pred;
+                if res < -1.5 * scale {
+                    // Strong inward bite below smooth paper envelope -> aggressively reject blob outlier
+                    let z = res / scale;
+                    weights[idx] = 0.02 / (1.0 + z * z);
+                } else if res.abs() > 1.5 * scale {
+                    weights[idx] = (1.5 * scale) / res.abs();
+                } else {
+                    weights[idx] = 1.0;
+                }
+            }
+        }
+    }
+
+    let eval_cubic_edge = |t: f64| -> f64 { t * (1.0 - t) * (a_coeff + b_coeff * t) };
+    let mut cubic_res: Vec<f32> =
+        samples.iter().map(|&(t, d)| (d - eval_cubic_edge(t)).abs() as f32).collect();
+    let cubic_mad = f64::from(median_f32(&mut cubic_res));
+
+    // 3. Model 3: Endpoint-pinned 2-segment V-hinge `d(t) = h * tri(t; t_fold)` via asymmetric IRLS
+    let mut best_hinge_mad = f64::INFINITY;
+    let mut best_hinge_t = 0.5f64;
+    let mut best_hinge_h = 0.0f64;
+
+    for fold_step in 5..=20 {
+        let tf = fold_step as f64 * 0.04; // 0.20 .. 0.80
+        let mut hw = vec![1.0f64; n_samp];
+        let mut h_val = 0.0f64;
+
+        for iter in 0..5 {
+            let mut num = 0.0;
+            let mut den = 1e-6;
+            for (idx, &(t, d)) in samples.iter().enumerate() {
+                let b = eval_hinge_basis(t, tf);
+                num += hw[idx] * b * d;
+                den += hw[idx] * b * b;
+            }
+            h_val = num / den;
+
+            if iter < 4 {
+                let mut abs_r: Vec<f32> = samples
+                    .iter()
+                    .map(|&(t, d)| (d - h_val * eval_hinge_basis(t, tf)).abs() as f32)
+                    .collect();
+                let sc = (f64::from(median_f32(&mut abs_r)) * 1.4826).max(tol * 0.5);
+                for (idx, &(t, d)) in samples.iter().enumerate() {
+                    let res = d - h_val * eval_hinge_basis(t, tf);
+                    if res < -1.5 * sc {
+                        let z = res / sc;
+                        hw[idx] = 0.02 / (1.0 + z * z);
+                    } else if res.abs() > 1.5 * sc {
+                        hw[idx] = (1.5 * sc) / res.abs();
+                    } else {
+                        hw[idx] = 1.0;
+                    }
+                }
+            }
+        }
+
+        let mut h_res: Vec<f32> = samples
+            .iter()
+            .map(|&(t, d)| (d - h_val * eval_hinge_basis(t, tf)).abs() as f32)
+            .collect();
+        let h_mad = f64::from(median_f32(&mut h_res));
+        if h_mad < best_hinge_mad {
+            best_hinge_mad = h_mad;
+            best_hinge_t = tf;
+            best_hinge_h = h_val;
+        }
+    }
+
+    // Choose V-hinge only if it meaningfully beats smooth cubic on a genuine sharp fold
+    let use_hinge = best_hinge_h.abs() > tol * 1.5 && best_hinge_mad < cubic_mad * 0.85;
+
+    let fitted_pts: Vec<Pt> = (0..CURVE_SAMPLES)
+        .map(|k| {
+            let t = k as f64 / (CURVE_SAMPLES - 1) as f64;
+            let d = if use_hinge {
+                best_hinge_h * eval_hinge_basis(t, best_hinge_t)
+            } else {
+                eval_cubic_edge(t)
+            };
+            let base = p0.lerp(p1, t);
+            Pt::new(base.x + d * nx, base.y + d * ny)
+        })
+        .collect();
+
+    ArcCurve::from_polyline(&fitted_pts, CURVE_SAMPLES)
+}
+
+/// Splits an ordered closed paper boundary loop into 4 ordered sides `[top, bottom, left, right]`.
+fn split_contour_into_four_sides(loop_pts: &[Pt], contour_fit: ContourFit) -> Option<PaperContour> {
     let n = loop_pts.len();
     if n < 12 {
         return None;
@@ -1113,38 +1496,38 @@ fn split_contour_into_four_sides(loop_pts: &[Pt]) -> Option<PaperContour> {
         loop_pts.iter().rev().copied().collect()
     };
 
-    // Locate the 4 corners using directional projections:
-    // TL = min(x + y), TR = max(x - y), BR = max(x + y), BL = min(x - y)
-    let mut i_tl = 0usize;
-    let mut i_tr = 0usize;
-    let mut i_br = 0usize;
-    let mut i_bl = 0usize;
-
-    let mut min_sum = f64::INFINITY;
-    let mut max_sum = f64::NEG_INFINITY;
-    let mut max_diff = f64::NEG_INFINITY;
-    let mut min_diff = f64::INFINITY;
-
-    for (i, &p) in ordered.iter().enumerate() {
-        let sum = p.x + p.y;
-        let diff = p.x - p.y;
-        if sum < min_sum {
-            min_sum = sum;
-            i_tl = i;
+    // Locate the 4 paper corners via convex-hull max-area inscribed quad (with extreme-projection fallback)
+    let [i_tl, i_tr, i_br, i_bl] = find_paper_corners_on_hull(&ordered).unwrap_or_else(|| {
+        let mut i_tl = 0usize;
+        let mut i_tr = 0usize;
+        let mut i_br = 0usize;
+        let mut i_bl = 0usize;
+        let mut min_sum = f64::INFINITY;
+        let mut max_sum = f64::NEG_INFINITY;
+        let mut max_diff = f64::NEG_INFINITY;
+        let mut min_diff = f64::INFINITY;
+        for (i, &p) in ordered.iter().enumerate() {
+            let sum = p.x + p.y;
+            let diff = p.x - p.y;
+            if sum < min_sum {
+                min_sum = sum;
+                i_tl = i;
+            }
+            if sum > max_sum {
+                max_sum = sum;
+                i_br = i;
+            }
+            if diff > max_diff {
+                max_diff = diff;
+                i_tr = i;
+            }
+            if diff < min_diff {
+                min_diff = diff;
+                i_bl = i;
+            }
         }
-        if sum > max_sum {
-            max_sum = sum;
-            i_br = i;
-        }
-        if diff > max_diff {
-            max_diff = diff;
-            i_tr = i;
-        }
-        if diff < min_diff {
-            min_diff = diff;
-            i_bl = i;
-        }
-    }
+        [i_tl, i_tr, i_br, i_bl]
+    });
 
     // Extract cyclic slices TL -> TR -> BR -> BL -> TL
     let slice_cyclic = |start: usize, end: usize| -> Vec<Pt> {
@@ -1181,13 +1564,27 @@ fn split_contour_into_four_sides(loop_pts: &[Pt]) -> Option<PaperContour> {
     left_pts.reverse();
 
     let corners = [ordered[i_tl], ordered[i_tr], ordered[i_br], ordered[i_bl]];
-    Some(PaperContour {
-        top: ArcCurve::from_polyline(&top_pts, CURVE_SAMPLES),
-        bottom: ArcCurve::from_polyline(&bottom_pts, CURVE_SAMPLES),
-        left: ArcCurve::from_polyline(&left_pts, CURVE_SAMPLES),
-        right: ArcCurve::from_polyline(&right_pts, CURVE_SAMPLES),
-        corners,
-    })
+    let centroid = Pt::new(
+        (corners[0].x + corners[1].x + corners[2].x + corners[3].x) * 0.25,
+        (corners[0].y + corners[1].y + corners[2].y + corners[3].y) * 0.25,
+    );
+
+    let (top, bottom, left, right) = match contour_fit {
+        ContourFit::Paper => (
+            fit_paper_edge(&top_pts, centroid),
+            fit_paper_edge(&bottom_pts, centroid),
+            fit_paper_edge(&left_pts, centroid),
+            fit_paper_edge(&right_pts, centroid),
+        ),
+        ContourFit::Exact => (
+            ArcCurve::from_polyline(&top_pts, CURVE_SAMPLES),
+            ArcCurve::from_polyline(&bottom_pts, CURVE_SAMPLES),
+            ArcCurve::from_polyline(&left_pts, CURVE_SAMPLES),
+            ArcCurve::from_polyline(&right_pts, CURVE_SAMPLES),
+        ),
+    };
+
+    Some(PaperContour { top, bottom, left, right, corners })
 }
 
 // =============================================================================
@@ -2653,5 +3050,63 @@ mod tests {
             .filter(|p| p[0].abs_diff(p[1]) > 50 || p[1].abs_diff(p[2]) > 50)
             .count();
         assert!(colored > 50, "debug overlay should render colored geometry lines, got {colored}");
+    }
+
+    #[test]
+    fn paper_fit_bridges_over_left_edge_dark_blob_on_wooden_bench() {
+        // Wooden bench background (warm brown with subtle wood-grain variation)
+        let mut buf = RgbImage::new(180, 160);
+        for y in 0..160 {
+            for x in 0..180 {
+                let grain = ((x as i32 * 3 + y as i32) % 11) as u8;
+                buf.put_pixel(x, y, Rgb([115 + grain, 78 + grain / 2, 48 + grain / 3]));
+            }
+        }
+        // White paper sheet at x=28..152, y=18..142
+        for y in 18..=142 {
+            for x in 28..=152 {
+                buf.put_pixel(x, y, Rgb([242, 240, 236]));
+            }
+        }
+        // Dark brown/black blob touching the left edge of the paper (x=28..56, y=55..95)
+        // which looks like background wood color and would carve a 28px deep bite if traced blindly!
+        for y in 55..=95 {
+            for x in 28..=56 {
+                buf.put_pixel(x, y, Rgb([95, 68, 44]));
+            }
+        }
+
+        // Verify detected contour with default ContourFit::Paper stays near x=28 along the left edge
+        let contour = detect_paper_contour(&buf, 180, 160, ContourFit::Paper)
+            .expect("should detect paper silhouette");
+        let mid_left = contour.left.eval(0.5);
+        assert!(
+            (mid_left.x - 28.0).abs() <= 5.0,
+            "default paper fit must bridge straight over left-side blob (expected x≈28, got x={:.1})",
+            mid_left.x
+        );
+
+        // Compare against ContourFit::Exact which follows the bite inward
+        let exact = detect_paper_contour(&buf, 180, 160, ContourFit::Exact)
+            .expect("should detect exact silhouette");
+        let mid_left_exact = exact.left.eval(0.5);
+        assert!(
+            mid_left_exact.x > mid_left.x + 10.0,
+            "exact fit should follow the blob bite while paper fit bridges it (paper={:.1}, exact={:.1})",
+            mid_left.x,
+            mid_left_exact.x
+        );
+
+        // Full -dewarp auto keeps the blob intact on the left margin instead of stretching it out
+        let mut img = test_image(DynamicImage::ImageRgb8(buf));
+        let cfg = DewarpConfig::parse_arg("auto").unwrap();
+        dewarp(&mut img, &cfg).unwrap();
+        let out = img.pixels.to_rgb8();
+        let blob_sample = out.get_pixel(10, out.height() / 2).0;
+        assert!(
+            blob_sample[0] < 160,
+            "left-edge blob should remain intact inside flattened page without being carved away, got {:?}",
+            blob_sample
+        );
     }
 }

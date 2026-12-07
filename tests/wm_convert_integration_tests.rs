@@ -1416,5 +1416,6 @@ fn test_nonplanar_dewarp_modes_and_debug_overlay_cli() {
             && out.contains("fold")
             && out.contains("book")
             && out.contains("mesh")
+            && out.contains("fit=paper|exact")
     );
 }
