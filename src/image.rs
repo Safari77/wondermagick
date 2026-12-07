@@ -1,6 +1,20 @@
 use image::{DynamicImage, ExtendedColorType, ImageFormat};
 use std::ffi::OsString;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameMeta {
+    /// Delay before advancing to the next frame, in milliseconds (default 100ms = 10 centiseconds).
+    pub delay_ms: u32,
+    /// Optional loop count (`Some(0)` = infinite loop, `Some(n)` = loop `n` times, `None` = default).
+    pub loop_count: Option<u16>,
+}
+
+impl Default for FrameMeta {
+    fn default() -> Self {
+        Self { delay_ms: 100, loop_count: None }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct InputProperties {
     pub filename: OsString,
@@ -17,6 +31,7 @@ pub struct Image {
     pub icc: Option<Vec<u8>>,
     pub pixels: DynamicImage,
     pub properties: InputProperties,
+    pub animation: FrameMeta,
 }
 
 impl Image {

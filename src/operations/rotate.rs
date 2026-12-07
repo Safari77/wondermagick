@@ -785,6 +785,7 @@ mod tests {
                 filename: "rot.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -836,6 +837,7 @@ mod tests {
                 filename: "t.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         };
         transpose(&mut img).unwrap();
         assert_eq!((img.pixels.width(), img.pixels.height()), (2, 3));
@@ -872,6 +874,7 @@ mod tests {
                 filename: "doc.png".into(),
                 color_type: ExtendedColorType::L8,
             },
+            animation: Default::default(),
         };
 
         rotate_pixels(&mut img, 6.0, Color::WHITE).unwrap();

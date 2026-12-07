@@ -127,6 +127,12 @@ pub enum Arg {
     Alpha,
     Transparent,
     Opaque,
+    Delay,
+    Loop,
+    Adjoin,
+    Coalesce,
+    Deconstruct,
+    Layers,
 }
 
 impl Arg {
@@ -207,6 +213,12 @@ impl Arg {
             Arg::Alpha => true,
             Arg::Transparent => true,
             Arg::Opaque => true,
+            Arg::Delay => true,
+            Arg::Loop => true,
+            Arg::Adjoin => false,
+            Arg::Coalesce => false,
+            Arg::Deconstruct => false,
+            Arg::Layers => true,
         }
     }
 
@@ -372,6 +384,20 @@ impl Arg {
             }
             Arg::Opaque => {
                 "replace pixels matching color (-opaque) or not matching (+opaque) with -fill within -fuzz"
+            }
+            Arg::Delay => {
+                "display the next image after pausing (ticks[x ticks_per_sec], default 1/100s, or <N>ms)"
+            }
+            Arg::Loop => "add Netscape/WebP/APNG loop extension to animation (0 = infinite)",
+            Arg::Adjoin => {
+                "join images into a single multi-image file (-adjoin, default) or write separate files (+adjoin)"
+            }
+            Arg::Coalesce => "merge a sequence of animation frames onto a uniform full canvas",
+            Arg::Deconstruct => {
+                "break down an image sequence into transparent frame deltas for smaller animation output"
+            }
+            Arg::Layers => {
+                "optimize or compare image layers (coalesce, optimize, optimize-transparency, flatten, merge, remove-dups)"
             }
         }
     }

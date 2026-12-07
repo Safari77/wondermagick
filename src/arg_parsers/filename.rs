@@ -47,17 +47,21 @@ impl Location {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileFormat {
     Format(ImageFormat),
+    /// Animated PNG (APNG) output format (`apng:out.png` or `out.apng`).
+    Apng,
     /// Encoding operation is present but is a no-op. On the CLI this is "null:" passed as filename.
     IgnoreFile,
 }
 
 impl FileFormat {
     /// Creates a format from the explicit specifier that precedes the filename,
-    /// e.g. `png:my-file` or `null:`
+    /// e.g. `png:my-file`, `apng:anim.png`, or `null:`
     pub fn from_prefix(prefix: &str) -> Option<Self> {
         let lowercase_prefix = prefix.to_ascii_lowercase();
         let format = if lowercase_prefix == "null" {
             Self::IgnoreFile
+        } else if lowercase_prefix == "apng" {
+            Self::Apng
         } else {
             Self::Format(ImageFormat::from_extension(lowercase_prefix)?)
         };
@@ -170,6 +174,88 @@ impl InputFileArg {
     }
 }
 
+/// Parsed frame/page selection from ImageMagick bracket syntax such as `[0]`, `[0-5]`,
+/// `[1,3,5]`, `[-1]`, `[3-0]`, or `[-3--1]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameSelection {
+    items: Vec<FrameSelectItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameSelectItem {
+    Single(i64),
+    Range(i64, i64),
+}
+
+impl FrameSelection {
+    pub fn parse(s: &str) -> Result<Self, MagickError> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(wm_err!("empty frame selection"));
+        }
+        let mut items = Vec::new();
+        for part in trimmed.split(',') {
+            let tok = part.trim();
+            if tok.is_empty() {
+                return Err(wm_err!("invalid frame selection `{s}`"));
+            }
+            // Find a range separator `-` that is NOT a leading sign at index 0.
+            let dash_pos =
+                tok.bytes().enumerate().skip(1).find(|&(_, b)| b == b'-').map(|(i, _)| i);
+            if let Some(pos) = dash_pos {
+                let start: i64 = tok[..pos]
+                    .trim()
+                    .parse()
+                    .map_err(|_| wm_err!("invalid frame index in `{s}`"))?;
+                let end: i64 = tok[pos + 1..]
+                    .trim()
+                    .parse()
+                    .map_err(|_| wm_err!("invalid frame index in `{s}`"))?;
+                items.push(FrameSelectItem::Range(start, end));
+            } else {
+                let idx: i64 = tok.parse().map_err(|_| wm_err!("invalid frame index in `{s}`"))?;
+                items.push(FrameSelectItem::Single(idx));
+            }
+        }
+        Ok(Self { items })
+    }
+
+    /// Resolves selected frame indices against `total_frames` (supporting negative indices from
+    /// the end and reversed ranges like `3-0`).
+    pub fn resolve(&self, total_frames: usize) -> Result<Vec<usize>, MagickError> {
+        if total_frames == 0 {
+            return Err(wm_err!("no frames available for selection"));
+        }
+        let n = total_frames as i64;
+        let resolve_idx = |raw: i64| -> Result<usize, MagickError> {
+            let idx = if raw < 0 { n + raw } else { raw };
+            if idx < 0 || idx >= n {
+                return Err(wm_err!(
+                    "frame index {raw} out of bounds (image has {total_frames} frame(s))"
+                ));
+            }
+            Ok(idx as usize)
+        };
+
+        let mut out = Vec::new();
+        for &item in &self.items {
+            match item {
+                FrameSelectItem::Single(i) => out.push(resolve_idx(i)?),
+                FrameSelectItem::Range(start, end) => {
+                    let s = resolve_idx(start)?;
+                    let e = resolve_idx(end)?;
+                    if s <= e {
+                        out.extend(s..=e);
+                    } else {
+                        out.extend((e..=s).rev());
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// The action to be taken upon loading the image.
 /// `convert` accepts any single one of: frame selection, resize, or crop.
 ///
@@ -179,12 +265,7 @@ impl InputFileArg {
 pub enum ReadModifier {
     Resize(ResizeGeometry),
     Crop(LoadCropGeometry),
-    // TODO: actually parse this nonsense.
-    // So selectors can be `[5-7]` or negative like `[-5--7]`,
-    // and that's all documented.
-    // Did you know that `[+5-7]` is valid AND different from `[5-7]`?
-    // I don't know why. I shouldn't have to wonder why.
-    FrameSelect(OsString),
+    FrameSelect(FrameSelection),
 }
 
 impl FromStr for ReadModifier {
@@ -219,7 +300,8 @@ impl TryFrom<&OsStr> for ReadModifier {
             }
         } else if ascii.iter().all(|c| c.is_ascii_digit() || *c == b'-' || *c == b'+' || *c == b',')
         {
-            Ok(Self::FrameSelect(s.to_owned()))
+            let s_str = s.to_str().ok_or_else(|| wm_err!("invalid frame selection"))?;
+            Ok(Self::FrameSelect(FrameSelection::parse(s_str)?))
         } else {
             Err(wm_err!("invalid read modifier: {}", s.to_string_lossy()))
         }
@@ -614,5 +696,20 @@ mod tests {
             parse_path_and_format(OsStr::new("null:")),
             Some((OsString::from(""), FileFormat::IgnoreFile)),
         );
+        assert_eq!(
+            parse_path_and_format(OsStr::new("apng:anim.png")),
+            Some((OsString::from("anim.png"), FileFormat::Apng)),
+        );
+    }
+
+    #[test]
+    fn test_frame_selection_parsing_and_resolve() {
+        assert_eq!(FrameSelection::parse("0").unwrap().resolve(5).unwrap(), vec![0]);
+        assert_eq!(FrameSelection::parse("-1").unwrap().resolve(5).unwrap(), vec![4]);
+        assert_eq!(FrameSelection::parse("1-3").unwrap().resolve(5).unwrap(), vec![1, 2, 3]);
+        assert_eq!(FrameSelection::parse("3-1").unwrap().resolve(5).unwrap(), vec![3, 2, 1]);
+        assert_eq!(FrameSelection::parse("0,2,-1").unwrap().resolve(5).unwrap(), vec![0, 2, 4]);
+        assert_eq!(FrameSelection::parse("-3--1").unwrap().resolve(5).unwrap(), vec![2, 3, 4]);
+        assert!(FrameSelection::parse("5").unwrap().resolve(5).is_err());
     }
 }

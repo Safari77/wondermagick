@@ -5,11 +5,11 @@ use std::{
 
 use crate::arg_parsers::{
     BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, FileFormat,
-    FuzzDistance, Geometry, Gravity, GrayscaleMethod, IdentifyFormat, InputFileArg, Location,
-    ResizeGeometry, UnsharpenGeometry, parse_numeric_arg,
+    FrameSelection, FuzzDistance, Geometry, Gravity, GrayscaleMethod, IdentifyFormat, InputFileArg,
+    Location, ResizeGeometry, UnsharpenGeometry, parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
-use crate::decode::decode;
+use crate::decode::decode_all;
 use crate::image::Image;
 use crate::utils::filename::insert_suffix_before_extension_in_path;
 use crate::{arg_parse_err::ArgParseErr, arg_parsers::Filter};
@@ -21,11 +21,12 @@ use crate::{
         AlphaConfig, AlphaMethod, Bm3dConfig, Bm3dDebConfig, BorderConfig,
         BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod, CompositeConfig,
         ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig, ExtentConfig,
-        FxConfig, GammaConfig, LevelConfig, ModulateConfig, MonochromeConfig, MorphologyConfig,
-        NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig, ProfileConfig,
-        ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig, SauvolaConfig,
-        ShaveConfig, SigmoidalContrastConfig, SpliceConfig, StripProfileConfig, TextConfig,
-        TonemapConfig, TransparentConfig, TrimConfig, WatermarkConfig, WolfJolionConfig,
+        FxConfig, GammaConfig, LayersMethod, LevelConfig, ModulateConfig, MonochromeConfig,
+        MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig,
+        ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
+        SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SpliceConfig, StripProfileConfig,
+        TextConfig, TonemapConfig, TransparentConfig, TrimConfig, WatermarkConfig,
+        WolfJolionConfig, parse_delay_ms, parse_loop_count,
     },
     wm_try,
 };
@@ -538,6 +539,41 @@ impl ExecutionPlan {
                 };
                 self.add_operation(Operation::Opaque(config));
             }
+            Arg::Delay => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("delay: value is not valid UTF-8"))?;
+                let ms = parse_delay_ms(val_str)?;
+                self.modifiers.delay_ms = Some(ms);
+                if !self.execution.is_empty() {
+                    self.execution.push(ExecutionStep::Map(Operation::SetDelay(ms)));
+                }
+            }
+            Arg::Loop => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("loop: value is not valid UTF-8"))?;
+                self.modifiers.loop_count = Some(parse_loop_count(val_str)?);
+            }
+            Arg::Adjoin => {
+                self.modifiers.adjoin = Some(matches!(signed_arg.sign, ArgSign::Minus));
+            }
+            Arg::Coalesce => {
+                self.add_rewrite(RewriteOperation::Coalesce)?;
+            }
+            Arg::Deconstruct => {
+                self.add_rewrite(RewriteOperation::Deconstruct)?;
+            }
+            Arg::Layers => {
+                let method = LayersMethod::try_from(value.unwrap())?;
+                self.add_rewrite(RewriteOperation::Layers {
+                    method,
+                    background: self.modifiers.background.unwrap_or_default(),
+                    compose: self.modifiers.compose,
+                })?;
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -609,6 +645,9 @@ impl ExecutionPlan {
         for op in &mut ops {
             op.apply_modifiers(&self.modifiers);
         }
+        if let Some(ms) = self.modifiers.delay_ms {
+            ops.push(Operation::SetDelay(ms));
+        }
 
         self.execution.push(ExecutionStep::Canvas(config, ops));
     }
@@ -633,8 +672,13 @@ impl ExecutionPlan {
     }
 
     pub fn add_input_file(&mut self, file: InputFileArg) {
-        let mut file_plan =
-            FilePlan { location: file.location, format: file.format, ops: self.global_ops.clone() };
+        let mut file_plan = FilePlan {
+            location: file.location,
+            format: file.format,
+            frame_select: None,
+            delay_ms: self.modifiers.delay_ms,
+            ops: self.global_ops.clone(),
+        };
 
         // Operations are affected by Modifiers such as -format or -quality.
         // Their behavior is somewhat nontrivial.
@@ -656,10 +700,8 @@ impl ExecutionPlan {
             let op = match file_mod {
                 Resize(geom) => Some(Operation::Resize(geom, None)),
                 Crop(geom) => Some(Operation::CropOnLoad(geom)),
-                FrameSelect(s) => {
-                    if s != OsStr::new("0") {
-                        panic!("frame selection is not yet supported");
-                    }
+                FrameSelect(sel) => {
+                    file_plan.frame_select = Some(sel);
                     None
                 }
             };
@@ -702,13 +744,22 @@ impl ExecutionPlan {
                     }
                 }
                 ExecutionStep::InputFile(file_plan) => {
-                    let mut image = wm_try!(decode(&file_plan.location, file_plan.format));
+                    let mut images = wm_try!(decode_all(
+                        &file_plan.location,
+                        file_plan.format,
+                        file_plan.frame_select.as_ref(),
+                    ));
 
-                    for operation in &file_plan.ops {
-                        operation.execute(&mut image)?;
+                    for image in &mut images {
+                        if let Some(ms) = file_plan.delay_ms {
+                            image.animation.delay_ms = ms;
+                        }
+                        for operation in &file_plan.ops {
+                            operation.execute(image)?;
+                        }
                     }
 
-                    sequence.push(image);
+                    sequence.extend(images);
                 }
                 ExecutionStep::Canvas(config, ops) => {
                     // 1. Generate a blank Image container
@@ -723,6 +774,7 @@ impl ExecutionPlan {
                             filename: OsString::from("canvas"),
                             color_type: image::ExtendedColorType::Rgba8,
                         },
+                        animation: Default::default(),
                     };
 
                     // Execute the canvas operation to allocate and fill the buffer
@@ -741,9 +793,17 @@ impl ExecutionPlan {
                     op.execute(&mut sequence)?;
                 }
                 ExecutionStep::Write(location, format, modifiers) => {
-                    let output_locations = Self::output_locations(location, &sequence);
-                    for (image, specific_location) in sequence.iter_mut().zip(output_locations) {
-                        encode::encode(image, &specific_location, *format, modifiers)?;
+                    if sequence.len() > 1
+                        && modifiers.adjoin.unwrap_or(true)
+                        && encode::supports_multi_frame_output(&sequence[0], location, *format)
+                    {
+                        encode::encode_sequence(&mut sequence, location, *format, modifiers)?;
+                    } else {
+                        let output_locations = Self::output_locations(location, &sequence);
+                        for (image, specific_location) in sequence.iter_mut().zip(output_locations)
+                        {
+                            encode::encode(image, &specific_location, *format, modifiers)?;
+                        }
                     }
                 }
             }
@@ -785,6 +845,8 @@ impl ExecutionPlan {
 pub struct FilePlan {
     pub location: Location,
     pub format: Option<FileFormat>,
+    pub frame_select: Option<FrameSelection>,
+    pub delay_ms: Option<u32>,
     pub ops: Vec<Operation>,
 }
 
@@ -804,6 +866,9 @@ pub struct Modifiers {
     pub geometry: Option<Geometry>,
     pub compose: ComposeMethod,
     pub dissolve: Option<DissolveConfig>,
+    pub delay_ms: Option<u32>,
+    pub loop_count: Option<u16>,
+    pub adjoin: Option<bool>,
 }
 
 impl Modifiers {
@@ -853,6 +918,7 @@ mod tests {
                 icc: None,
                 pixels: image::DynamicImage::new_rgb8(1, 1),
                 properties: input.clone(),
+                animation: Default::default(),
             },
             Image {
                 format: Some(ImageFormat::Jpeg),
@@ -861,6 +927,7 @@ mod tests {
                 icc: None,
                 pixels: image::DynamicImage::new_rgb8(1, 1),
                 properties: input.clone(),
+                animation: Default::default(),
             },
         ];
 

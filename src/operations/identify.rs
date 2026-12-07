@@ -160,6 +160,7 @@ mod tests {
                     filename: "/some/path/test.png".into(),
                     color_type: ExtendedColorType::Rgb16,
                 },
+                animation: Default::default(),
             },
             None,
             &mut output,
@@ -185,6 +186,7 @@ mod tests {
                     filename: "cmyk.jpg".into(),
                     color_type: ExtendedColorType::Cmyk8,
                 },
+                animation: Default::default(),
             },
             None,
             &mut output,
@@ -207,6 +209,7 @@ mod tests {
                     filename: "irrelevant.jpg".into(),
                     color_type: ExtendedColorType::Cmyk8,
                 },
+                animation: Default::default(),
             },
             Some(IdentifyFormat {
                 template: vec![
@@ -236,6 +239,7 @@ mod tests {
                     filename: "irrelevant.jpg".into(),
                     color_type: ExtendedColorType::Cmyk8,
                 },
+                animation: Default::default(),
             },
             Some(IdentifyFormat { template: vec![Token::Literal("text".into())] }),
             &mut output,

@@ -758,6 +758,7 @@ mod tests {
                 filename: "layer.png".into(),
                 color_type: ExtendedColorType::Rgba8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -841,6 +842,7 @@ mod tests {
                 filename: "mask.png".into(),
                 color_type: ExtendedColorType::Rgba8,
             },
+            animation: Default::default(),
         };
         let mut seq = vec![dst, src, mask];
         composite(

@@ -823,6 +823,7 @@ mod tests {
                 filename: "a.png".into(),
                 color_type: ExtendedColorType::Rgba8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -899,6 +900,7 @@ mod tests {
                 filename: "t.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         };
 
         let mut img_t = img.clone();

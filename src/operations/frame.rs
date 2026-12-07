@@ -946,6 +946,7 @@ mod tests {
                 filename: "frame.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -1014,6 +1015,7 @@ mod tests {
                 filename: "trim.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         };
         trim(&mut img, &TrimConfig { fuzz: FuzzDistance(0.05) }).unwrap();
         assert_eq!((img.pixels.width(), img.pixels.height()), (6, 4));
@@ -1039,6 +1041,7 @@ mod tests {
                 filename: "trim_alpha.png".into(),
                 color_type: ExtendedColorType::Rgba8,
             },
+            animation: Default::default(),
         };
         trim(&mut img, &TrimConfig { fuzz: FuzzDistance(0.0) }).unwrap();
         assert_eq!((img.pixels.width(), img.pixels.height()), (5, 4));

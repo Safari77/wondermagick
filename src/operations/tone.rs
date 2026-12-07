@@ -1336,6 +1336,7 @@ mod tests {
                 filename: "test.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -1354,6 +1355,7 @@ mod tests {
                 filename: "test.png".into(),
                 color_type: ExtendedColorType::Rgba8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -1543,6 +1545,7 @@ mod tests {
                 filename: "grad.png".into(),
                 color_type: ExtendedColorType::L8,
             },
+            animation: Default::default(),
         };
         let cfg = ClaheConfig::parse_arg("25x25%+128+3.0").unwrap();
         clahe(&mut img, &cfg).unwrap();
@@ -1567,6 +1570,7 @@ mod tests {
                 filename: "grad_hi.png".into(),
                 color_type: ExtendedColorType::L8,
             },
+            animation: Default::default(),
         };
         let cfg_hi = ClaheConfig::parse_arg("50x50%+128+12.0").unwrap();
         clahe(&mut img_hi, &cfg_hi).unwrap();
@@ -1589,6 +1593,7 @@ mod tests {
                 filename: "rgba.png".into(),
                 color_type: ExtendedColorType::Rgba8,
             },
+            animation: Default::default(),
         };
         clahe(&mut rgba_img, &ClaheConfig::default()).unwrap();
         for px in rgba_img.pixels.as_rgba8().unwrap().pixels() {
@@ -1612,6 +1617,7 @@ mod tests {
                 filename: "t16.png".into(),
                 color_type: ExtendedColorType::Rgb16,
             },
+            animation: Default::default(),
         };
         auto_level(&mut img).unwrap();
         let out = img.pixels.as_rgb16().unwrap();

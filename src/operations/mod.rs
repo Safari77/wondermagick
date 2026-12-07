@@ -59,6 +59,8 @@ mod frame;
 pub use frame::{BorderConfig, ExtentConfig, ShaveConfig, SpliceConfig, TrimConfig};
 mod alpha;
 pub use alpha::{AlphaConfig, AlphaMethod, OpaqueConfig, TransparentConfig};
+mod animation;
+pub use animation::{LayersMethod, parse_delay_ms, parse_loop_count};
 
 use crate::{
     arg_parsers::{
@@ -129,6 +131,7 @@ pub enum Operation {
     Alpha(AlphaConfig),
     Transparent(TransparentConfig),
     Opaque(OpaqueConfig),
+    SetDelay(u32),
 }
 
 impl Operation {
@@ -195,6 +198,10 @@ impl Operation {
             Operation::Alpha(config) => alpha::alpha(image, config),
             Operation::Transparent(config) => alpha::transparent(image, config),
             Operation::Opaque(config) => alpha::opaque(image, config),
+            Operation::SetDelay(ms) => {
+                image.animation.delay_ms = *ms;
+                Ok(())
+            }
         }
     }
 
@@ -284,6 +291,7 @@ impl Operation {
                 cfg.fill = mods.fill_color_or_default();
                 cfg.fuzz = mods.fuzz;
             }
+            SetDelay(_) => (),
         }
     }
 }
@@ -301,6 +309,13 @@ pub enum RewriteOperation {
         method: ComposeMethod,
     },
     Watermark(WatermarkConfig),
+    Coalesce,
+    Deconstruct,
+    Layers {
+        method: LayersMethod,
+        background: crate::arg_parsers::Color,
+        compose: ComposeMethod,
+    },
 }
 
 impl RewriteOperation {
@@ -317,6 +332,11 @@ impl RewriteOperation {
                 composite::flatten(sequence, background, method)
             }
             RewriteOperation::Watermark(config) => composite::watermark(sequence, config),
+            RewriteOperation::Coalesce => animation::coalesce(sequence),
+            RewriteOperation::Deconstruct => animation::deconstruct(sequence),
+            &RewriteOperation::Layers { method, background, compose } => {
+                animation::layers(sequence, method, background, compose)
+            }
         }
     }
 }

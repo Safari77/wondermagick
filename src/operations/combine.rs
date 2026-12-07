@@ -80,6 +80,7 @@ pub fn combine(
         icc: core::mem::take(&mut first.icc),
         pixels,
         properties: first.properties.clone(),
+        animation: first.animation,
     };
     image.properties.color_type = color_type.into();
 

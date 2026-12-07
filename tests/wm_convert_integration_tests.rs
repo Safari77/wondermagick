@@ -659,3 +659,81 @@ fn test_alpha_transparent_and_opaque_cli() {
     assert!(op.status.success(), "stderr: {}", String::from_utf8_lossy(&op.stderr));
     assert!(std::path::Path::new(&opaque_path).exists());
 }
+
+#[test]
+fn test_animated_multipage_and_frame_selection_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let gif_path = format!("{}/anim_out.gif", tmp_dir);
+    let apng_path = format!("{}/anim_out.apng", tmp_dir);
+    let webp_path = format!("{}/anim_out.webp", tmp_dir);
+    let tiff_path = format!("{}/multipage_out.tiff", tmp_dir);
+    let frame1_path = format!("{}/extracted_frame1.png", tmp_dir);
+    let split_base = format!("{}/split_out.gif", tmp_dir);
+    let split1 = format!("{}/split_out-1.gif", tmp_dir);
+    let split2 = format!("{}/split_out-2.gif", tmp_dir);
+    for p in [&gif_path, &apng_path, &webp_path, &tiff_path, &frame1_path, &split1, &split2] {
+        let _ = fs::remove_file(p);
+    }
+
+    // Create 3-frame animated GIF with -delay and -loop
+    let mk_gif = Command::new(binary)
+        .args([
+            "-delay",
+            "15",
+            "-loop",
+            "0",
+            "canvas:size:16x16,solid,#ff0000",
+            "canvas:size:16x16,solid,#00ff00",
+            "canvas:size:16x16,solid,#0000ff",
+            "-coalesce",
+            &gif_path,
+        ])
+        .output()
+        .expect("gif build failed");
+    assert!(mk_gif.status.success(), "stderr: {}", String::from_utf8_lossy(&mk_gif.stderr));
+
+    // Convert animated GIF -> APNG and Animated WebP with -layers optimize
+    let to_apng = Command::new(binary)
+        .args([&gif_path, "-layers", "coalesce", &apng_path])
+        .output()
+        .expect("apng conversion failed");
+    assert!(to_apng.status.success(), "stderr: {}", String::from_utf8_lossy(&to_apng.stderr));
+
+    let to_webp = Command::new(binary)
+        .args([&gif_path, "-quality", "100", &webp_path])
+        .output()
+        .expect("webp conversion failed");
+    assert!(to_webp.status.success(), "stderr: {}", String::from_utf8_lossy(&to_webp.stderr));
+
+    // Build 3-page TIFF with differing page sizes and select page [1] and [-1]
+    let mk_tiff = Command::new(binary)
+        .args([
+            "canvas:size:16x16,solid,#ff0000",
+            "canvas:size:24x12,solid,#00ff00",
+            "canvas:size:10x20,solid,#0000ff",
+            &tiff_path,
+        ])
+        .output()
+        .expect("tiff build failed");
+    assert!(mk_tiff.status.success(), "stderr: {}", String::from_utf8_lossy(&mk_tiff.stderr));
+
+    let sel_page = Command::new(binary)
+        .args([&format!("{tiff_path}[1]"), "-identify", &frame1_path])
+        .output()
+        .expect("tiff page select failed");
+    assert!(sel_page.status.success(), "stderr: {}", String::from_utf8_lossy(&sel_page.stderr));
+    let id_out = String::from_utf8_lossy(&sel_page.stdout);
+    assert!(id_out.contains("24x12"), "expected page 1 dimensions 24x12, got: {id_out}");
+
+    // Test +adjoin splits a frame range [0-1] into numbered GIF files
+    let split = Command::new(binary)
+        .args([&format!("{gif_path}[0-1]"), "+adjoin", &split_base])
+        .output()
+        .expect("+adjoin split failed");
+    assert!(split.status.success(), "stderr: {}", String::from_utf8_lossy(&split.stderr));
+    assert!(std::path::Path::new(&split1).exists());
+    assert!(std::path::Path::new(&split2).exists());
+}

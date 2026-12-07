@@ -77,3 +77,171 @@ fn coerce_pixel_format(image: &DynamicImage) -> Cow<'_, DynamicImage> {
         _ => Cow::Borrowed(image), // no-op
     }
 }
+
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn write_png_chunk<W: Write>(
+    writer: &mut W,
+    chunk_type: &[u8; 4],
+    data: &[u8],
+) -> Result<(), MagickError> {
+    let len = u32::try_from(data.len()).map_err(|_| wm_err!("PNG chunk exceeds u32 length"))?;
+    wm_try!(writer.write_all(&len.to_be_bytes()));
+    wm_try!(writer.write_all(chunk_type));
+    wm_try!(writer.write_all(data));
+    let crc = png_crc32(chunk_type, data);
+    wm_try!(writer.write_all(&crc.to_be_bytes()));
+    Ok(())
+}
+
+type PngChunk = ([u8; 4], Vec<u8>);
+
+fn parse_png_chunks(png_bytes: &[u8]) -> Result<Vec<PngChunk>, MagickError> {
+    if png_bytes.len() < 8 || png_bytes[..8] != PNG_SIGNATURE {
+        return Err(wm_err!("invalid PNG header while building APNG"));
+    }
+    let mut chunks = Vec::new();
+    let mut pos = 8usize;
+    while pos + 12 <= png_bytes.len() {
+        let len = u32::from_be_bytes(png_bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let ctype: [u8; 4] = png_bytes[pos + 4..pos + 8].try_into().unwrap();
+        let data_start = pos + 8;
+        let data_end =
+            data_start.checked_add(len).ok_or_else(|| wm_err!("PNG chunk length overflow"))?;
+        if data_end + 4 > png_bytes.len() {
+            return Err(wm_err!("truncated PNG chunk while building APNG"));
+        }
+        chunks.push((ctype, png_bytes[data_start..data_end].to_vec()));
+        pos = data_end + 4;
+        if &ctype == b"IEND" {
+            break;
+        }
+    }
+    Ok(chunks)
+}
+
+fn make_fctl_payload(seq: u32, width: u32, height: u32, delay_ms: u32) -> [u8; 26] {
+    let delay_num = delay_ms.min(u32::from(u16::MAX)) as u16;
+    let delay_den = 1000u16;
+    let mut buf = [0u8; 26];
+    buf[0..4].copy_from_slice(&seq.to_be_bytes());
+    buf[4..8].copy_from_slice(&width.to_be_bytes());
+    buf[8..12].copy_from_slice(&height.to_be_bytes());
+    // x_offset = 0, y_offset = 0
+    buf[20..22].copy_from_slice(&delay_num.to_be_bytes());
+    buf[22..24].copy_from_slice(&delay_den.to_be_bytes());
+    buf[24] = 0; // APNG_DISPOSE_OP_NONE
+    buf[25] = 0; // APNG_BLEND_OP_SOURCE (replace full canvas)
+    buf
+}
+
+/// Encodes a sequence of frames as an Animated PNG (APNG).
+pub fn encode_apng<W: Write>(
+    images: &[Image],
+    writer: &mut W,
+    modifiers: &Modifiers,
+) -> Result<(), MagickError> {
+    if images.is_empty() {
+        return Err(wm_err!("no frames to encode as APNG"));
+    }
+    if images.len() == 1 {
+        return encode(&images[0], writer, modifiers);
+    }
+
+    let (compression, filter) = quality_to_compression_parameters(modifiers.quality)?;
+    let max_w = images.iter().map(|i| i.pixels.width()).max().unwrap_or(1).max(1);
+    let max_h = images.iter().map(|i| i.pixels.height()).max().unwrap_or(1).max(1);
+    let num_plays = u32::from(
+        modifiers
+            .loop_count
+            .or_else(|| images.first().and_then(|i| i.animation.loop_count))
+            .unwrap_or(0),
+    );
+
+    // Encode every frame uniformly as RGBA8 at canvas dimensions so all frames share the IHDR
+    // pixel format.
+    let mut encoded_frames: Vec<(Vec<PngChunk>, u32)> = Vec::with_capacity(images.len());
+    for (idx, img) in images.iter().enumerate() {
+        let rgba = img.pixels.to_rgba8();
+        let canvas = if rgba.width() == max_w && rgba.height() == max_h {
+            rgba
+        } else {
+            let mut c = image::RgbaImage::from_pixel(max_w, max_h, image::Rgba([0, 0, 0, 0]));
+            image::imageops::replace(&mut c, &rgba, 0, 0);
+            c
+        };
+        let mut frame_buf = Vec::new();
+        let mut enc = PngEncoder::new_with_quality(&mut frame_buf, compression, filter);
+        if idx == 0 {
+            write_metadata(&mut enc, img);
+        }
+        wm_try!(DynamicImage::ImageRgba8(canvas).write_with_encoder(enc));
+        let chunks = parse_png_chunks(&frame_buf)?;
+        encoded_frames.push((chunks, img.animation.delay_ms.max(1)));
+    }
+
+    wm_try!(writer.write_all(&PNG_SIGNATURE));
+
+    let (first_chunks, first_delay) = &encoded_frames[0];
+    let ihdr = first_chunks
+        .iter()
+        .find(|(t, _)| t == b"IHDR")
+        .ok_or_else(|| wm_err!("missing IHDR chunk in APNG frame 0"))?;
+    write_png_chunk(writer, b"IHDR", &ihdr.1)?;
+
+    // Preserve ancillary metadata chunks from frame 0 (ICC, EXIF, XMP, etc.).
+    for (ctype, data) in first_chunks {
+        if ctype != b"IHDR" && ctype != b"IDAT" && ctype != b"IEND" {
+            write_png_chunk(writer, ctype, data)?;
+        }
+    }
+
+    // Write acTL (animation control).
+    let mut actl = [0u8; 8];
+    let num_frames =
+        u32::try_from(encoded_frames.len()).map_err(|_| wm_err!("too many frames for APNG"))?;
+    actl[0..4].copy_from_slice(&num_frames.to_be_bytes());
+    actl[4..8].copy_from_slice(&num_plays.to_be_bytes());
+    write_png_chunk(writer, b"acTL", &actl)?;
+
+    // Frame 0: fcTL(seq=0) + IDAT(s)
+    let mut seq = 0u32;
+    let fctl0 = make_fctl_payload(seq, max_w, max_h, *first_delay);
+    seq += 1;
+    write_png_chunk(writer, b"fcTL", &fctl0)?;
+    for (ctype, data) in first_chunks {
+        if ctype == b"IDAT" {
+            write_png_chunk(writer, b"IDAT", data)?;
+        }
+    }
+
+    // Subsequent frames: fcTL + fdAT(s)
+    for (chunks, delay_ms) in &encoded_frames[1..] {
+        let fctl = make_fctl_payload(seq, max_w, max_h, *delay_ms);
+        seq += 1;
+        write_png_chunk(writer, b"fcTL", &fctl)?;
+        for (ctype, data) in chunks {
+            if ctype == b"IDAT" {
+                let mut fdat = Vec::with_capacity(4 + data.len());
+                fdat.extend_from_slice(&seq.to_be_bytes());
+                fdat.extend_from_slice(data);
+                seq += 1;
+                write_png_chunk(writer, b"fdAT", &fdat)?;
+            }
+        }
+    }
+
+    write_png_chunk(writer, b"IEND", &[])?;
+    Ok(())
+}

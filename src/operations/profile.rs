@@ -654,6 +654,7 @@ mod tests {
                 filename: "test.png".into(),
                 color_type: ExtendedColorType::Rgb8,
             },
+            animation: Default::default(),
         }
     }
 
@@ -711,6 +712,7 @@ mod tests {
                 filename: "test16.png".into(),
                 color_type: ExtendedColorType::Rgba16,
             },
+            animation: Default::default(),
         };
         let assign_adobe =
             ProfileConfig::parse_arg("adobe-rgb", ProfileIntent::Perceptual).unwrap();
