@@ -231,7 +231,7 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
                 "  mesh     unified boundary + interior text-line regularized mesh (crumpled)"
             );
             println!(
-                "Options: fit=paper|exact (default paper), size=WxH, aspect=auto|a4|letter|legal|W:H, interp=bicubic|bilinear|nearest, grid=4..128, margin=px, de-shadow, debug=overlay"
+                "Options: fit=paper|exact (default paper), bg=paper|uniform (or uniform-bg for colored book covers), size=WxH, aspect=auto|a4|letter|legal|W:H, interp=bicubic|bilinear|nearest, grid=4..128, margin=px, de-shadow, debug=overlay"
             );
         }
         _ => {

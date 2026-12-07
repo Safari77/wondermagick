@@ -126,11 +126,37 @@ impl ContourFit {
     }
 }
 
+/// Background segmentation assumption used by `-dewarp` when finding the document silhouette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundModel {
+    /// Default: two-prototype white/light paper vs. multi-edge table segmentation (handles
+    /// unevenly lit wooden benches and heavy table shadows cleanly for white/light sheets).
+    #[default]
+    Paper,
+    /// Eagerly assumes a relatively uniform desk/table background around the document borders:
+    /// anything clearly differing from the outer border background (including colored book covers,
+    /// bright orange bands, illustrations, or dark covers) is included in the document.
+    Uniform,
+}
+
+impl BackgroundModel {
+    pub fn parse(s: &str) -> Result<Self, ArgParseErr> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "paper" | "white" | "light" | "auto" => Ok(Self::Paper),
+            "uniform" | "solid" | "eager" | "book-cover" | "color" => Ok(Self::Uniform),
+            other => Err(ArgParseErr::with_msg(format!(
+                "unsupported dewarp bg `{other}` (expected: paper, uniform)"
+            ))),
+        }
+    }
+}
+
 /// Configuration for `-dewarp`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DewarpConfig {
     pub mode: DewarpMode,
     pub contour_fit: ContourFit,
+    pub background_model: BackgroundModel,
     pub output_size: Option<(u32, u32)>,
     pub aspect: DewarpAspect,
     pub interp: PerspectiveInterp,
@@ -151,6 +177,7 @@ impl Default for DewarpConfig {
         Self {
             mode: DewarpMode::Auto,
             contour_fit: ContourFit::Paper,
+            background_model: BackgroundModel::Paper,
             output_size: None,
             aspect: DewarpAspect::Auto,
             interp: PerspectiveInterp::Bicubic,
@@ -184,6 +211,16 @@ impl DewarpConfig {
                     }
                     "fit" | "contour-fit" | "contour_fit" => {
                         cfg.contour_fit = ContourFit::parse(val)?;
+                    }
+                    "bg" | "background" | "bg-model" | "bg_model" => {
+                        cfg.background_model = BackgroundModel::parse(val)?;
+                    }
+                    "uniform-bg" | "uniform_bg" => {
+                        cfg.background_model = if parse_bool(val, &key)? {
+                            BackgroundModel::Uniform
+                        } else {
+                            BackgroundModel::Paper
+                        };
                     }
                     "size" | "output" => {
                         let (w_s, h_s) = val
@@ -247,7 +284,7 @@ impl DewarpConfig {
                     }
                     other => {
                         return Err(ArgParseErr::with_msg(format!(
-                            "unknown dewarp option `{other}` (expected: mode, fit, size, aspect, interp, grid, margin, de-shadow, debug)"
+                            "unknown dewarp option `{other}` (expected: mode, fit, bg, uniform-bg, size, aspect, interp, grid, margin, de-shadow, debug)"
                         )));
                     }
                 }
@@ -261,6 +298,9 @@ impl DewarpConfig {
                     }
                     "exact-contour" | "strict-contour" => {
                         cfg.contour_fit = ContourFit::Exact;
+                    }
+                    "uniform-bg" | "uniform_bg" | "uniform" => {
+                        cfg.background_model = BackgroundModel::Uniform;
                     }
                     _ if idx == 0 => {
                         cfg.mode = DewarpMode::parse(token)?;
@@ -618,7 +658,13 @@ pub fn dewarp(image: &mut Image, config: &DewarpConfig) -> Result<(), MagickErro
     let mut contour = match config.mode {
         DewarpMode::Book => None,
         DewarpMode::Auto | DewarpMode::Contour | DewarpMode::Fold | DewarpMode::Mesh => {
-            detect_paper_contour(&work_rgb, src_w, src_h, config.contour_fit)
+            detect_paper_contour(
+                &work_rgb,
+                src_w,
+                src_h,
+                config.contour_fit,
+                config.background_model,
+            )
         }
     };
     if let Some(c) = contour.as_mut() {
@@ -763,6 +809,7 @@ fn detect_paper_contour(
     full_w: u32,
     full_h: u32,
     contour_fit: ContourFit,
+    bg_model: BackgroundModel,
 ) -> Option<PaperContour> {
     let (ww, wh) = work_rgb.dimensions();
     let w = ww as usize;
@@ -888,7 +935,72 @@ fn detect_paper_contour(
     let is_light_paper_on_table =
         paper_whiteness > border_whiteness + 0.06 && !table_protos.is_empty();
 
-    let mut mask = if is_light_paper_on_table {
+    let mut mask = if bg_model == BackgroundModel::Uniform {
+        // Uniform-background mode: model the outer border background eagerly so ANY non-background
+        // color on the document (e.g. orange book bands, dark graphics, full-color covers) stays
+        // included instead of requiring white paper!
+        let bg_protos: Vec<(f32, f32, f32)> = edge_protos
+            .iter()
+            .copied()
+            .filter(|&(tl, ta, tb)| {
+                let dl = tl - med_l;
+                let da = (ta - med_a) * 2.0;
+                let db = (tb - med_b) * 2.0;
+                (dl * dl + da * da + db * db).sqrt() <= 0.22
+            })
+            .collect();
+        let active_protos =
+            if bg_protos.is_empty() { vec![(med_l, med_a, med_b)] } else { bg_protos };
+
+        let mut d_bg = vec![0.0f32; w * h];
+        let mut max_d = 0.0f32;
+        for (i, slot) in d_bg.iter_mut().enumerate() {
+            let mut best = f32::INFINITY;
+            for &(tl, ta, tb) in &active_protos {
+                best = best.min(lab_dist(i, tl, ta, tb, 1.0, 2.2));
+            }
+            *slot = best;
+            if best > max_d {
+                max_d = best;
+            }
+        }
+        if max_d < 0.08 {
+            return None;
+        }
+
+        // Measure the border's own natural spread (85th percentile on the outer frame) so the
+        // threshold hugs the uniform background ceiling rather than splitting colorful covers!
+        let mut border_dists = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if x < border_thickness
+                    || x >= w - border_thickness
+                    || y < border_thickness
+                    || y >= h - border_thickness
+                {
+                    border_dists.push(d_bg[y * w + x]);
+                }
+            }
+        }
+        border_dists.sort_by(|a, b| a.total_cmp(b));
+        let bg_p85 = if border_dists.is_empty() {
+            0.03
+        } else {
+            border_dists[(border_dists.len() * 85) / 100]
+        };
+
+        let inv_max = 255.0 / max_d;
+        let mut hist = [0u64; 256];
+        for &d in &d_bg {
+            let q = (d * inv_max).round().clamp(0.0, 255.0) as u8;
+            hist[usize::from(q)] += 1;
+        }
+        let otsu_d = f32::from(compute_otsu_threshold(&hist)) / inv_max;
+        let upper_cap = (otsu_d * 0.85).max(0.065);
+        let thresh_d = (bg_p85 * 1.65 + 0.02).clamp(0.055, upper_cap.max(0.055));
+
+        d_bg.iter().map(|&d| d > thresh_d).collect::<Vec<bool>>()
+    } else if is_light_paper_on_table {
         // Two-prototype classification: pixel is paper iff strictly closer to paper than to ANY
         // table-edge prototype. Dark shadows on the table match the dark table edge and are far
         // from white paper, so they NEVER get misclassified as paper!
@@ -3197,8 +3309,9 @@ mod tests {
         }
 
         // Verify detected contour with default ContourFit::Paper stays near x=28 along the left edge
-        let contour = detect_paper_contour(&buf, 180, 160, ContourFit::Paper)
-            .expect("should detect paper silhouette");
+        let contour =
+            detect_paper_contour(&buf, 180, 160, ContourFit::Paper, BackgroundModel::Paper)
+                .expect("should detect paper silhouette");
         let mid_left = contour.left.eval(0.5);
         assert!(
             (mid_left.x - 28.0).abs() <= 5.0,
@@ -3207,7 +3320,7 @@ mod tests {
         );
 
         // Compare against ContourFit::Exact which follows the bite inward
-        let exact = detect_paper_contour(&buf, 180, 160, ContourFit::Exact)
+        let exact = detect_paper_contour(&buf, 180, 160, ContourFit::Exact, BackgroundModel::Paper)
             .expect("should detect exact silhouette");
         let mid_left_exact = exact.left.eval(0.5);
         assert!(
@@ -3262,8 +3375,9 @@ mod tests {
             }
         }
 
-        let contour = detect_paper_contour(&buf, 180, 180, ContourFit::Paper)
-            .expect("should detect white folded paper cleanly");
+        let contour =
+            detect_paper_contour(&buf, 180, 180, ContourFit::Paper, BackgroundModel::Paper)
+                .expect("should detect white folded paper cleanly");
         let [tl, tr, br, bl] = contour.corners;
 
         // Top corners must stay on the actual paper (~y=36, x=32..148), NOT jump to image corners (0,0)/(179,0)
@@ -3315,6 +3429,64 @@ mod tests {
         assert!(
             bright * 100 / total >= 92,
             "unfolded output should be >=92% white paper without table corners, got {bright}/{total}"
+        );
+    }
+
+    #[test]
+    fn uniform_bg_preserves_orange_penguin_book_cover_band() {
+        // 180x220 relatively uniform table/bench with subtle grain
+        let mut buf = RgbImage::new(180, 220);
+        for y in 0..220 {
+            for x in 0..180 {
+                let grain = ((x as i32 * 3 + y as i32 * 2) % 9) as u8;
+                buf.put_pixel(x, y, Rgb([110 + grain, 86 + grain / 2, 66 + grain / 3]));
+            }
+        }
+        // Book cover at x=35..145 (width 110), y=20..200 (height 180):
+        // Upper 75% (y=20..155) is white/cream cover, bottom 25% (y=156..200) is bright Penguin orange!
+        for y in 20..=155 {
+            for x in 35..=145 {
+                buf.put_pixel(x, y, Rgb([244, 240, 232]));
+            }
+        }
+        for y in 156..=200 {
+            for x in 35..=145 {
+                buf.put_pixel(x, y, Rgb([236, 112, 32]));
+            }
+        }
+
+        // With `uniform-bg` (BackgroundModel::Uniform), the entire cover including the orange
+        // bottom band (y=20..200) must be preserved with true book aspect ratio!
+        let contour =
+            detect_paper_contour(&buf, 180, 220, ContourFit::Paper, BackgroundModel::Uniform)
+                .expect("uniform-bg should detect full book cover");
+        let [tl, _tr, br, bl] = contour.corners;
+        assert!(
+            tl.y <= 26.0 && bl.y >= 192.0 && br.y >= 192.0,
+            "uniform-bg must include orange Penguin bottom band down to y≈200 (got TL.y={:.1}, BL.y={:.1}, BR.y={:.1})",
+            tl.y,
+            bl.y,
+            br.y
+        );
+
+        let mut img = test_image(DynamicImage::ImageRgb8(buf));
+        let cfg = DewarpConfig::parse_arg("auto,uniform-bg").unwrap();
+        assert_eq!(cfg.background_model, BackgroundModel::Uniform);
+        dewarp(&mut img, &cfg).unwrap();
+
+        let out = img.pixels.to_rgb8();
+        let (w, h) = out.dimensions();
+        // True book is ~110x180 (portrait, h > w * 1.45), NOT cropped short/wide!
+        assert!(
+            h as f64 > w as f64 * 1.45,
+            "book cover should preserve full tall aspect ratio including orange band, got {w}x{h}"
+        );
+        // Bottom 15% of the dewarped book must still be bright Penguin orange (R >> B)
+        let bottom_px = out.get_pixel(w / 2, (h * 90) / 100).0;
+        assert!(
+            bottom_px[0] > 200 && bottom_px[2] < 80,
+            "bottom band of dewarped book should remain Penguin orange, got {:?}",
+            bottom_px
         );
     }
 }
