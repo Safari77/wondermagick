@@ -928,6 +928,7 @@ impl ExecutionPlan {
                 density: self.modifiers.density,
                 units: self.modifiers.units,
                 background: self.modifiers.background,
+                resize: None,
             },
             ops: self.global_ops.clone(),
         };
@@ -1002,7 +1003,10 @@ impl ExecutionPlan {
             self.modifiers.clone(),
         );
 
-        for step in self.execution.iter().chain([&output]) {
+        let mut step_idx = 0;
+        while step_idx <= self.execution.len() {
+            let step = self.execution.get(step_idx).unwrap_or(&output);
+            step_idx += 1;
             self.limits.check_deadline(start)?;
             match step {
                 ExecutionStep::Map(op) => {
@@ -1013,21 +1017,52 @@ impl ExecutionPlan {
                     self.limits.check_stacks(&sequence, &stack_frames)?;
                 }
                 ExecutionStep::InputFile(file_plan) => {
-                    let mut images = wm_try!(decode_all(
+                    enum ResizeSource {
+                        None,
+                        FilePlanFirstOp,
+                        NextStepMap,
+                    }
+
+                    let mut decode_options = file_plan.decode_options;
+                    let resize_source =
+                        if let Some(Operation::Resize(geom, _)) = file_plan.ops.first() {
+                            decode_options.resize = Some(*geom);
+                            ResizeSource::FilePlanFirstOp
+                        } else if file_plan.ops.is_empty()
+                            && sequence.is_empty()
+                            && let Some(ExecutionStep::Map(Operation::Resize(geom, _))) =
+                                self.execution.get(step_idx)
+                        {
+                            decode_options.resize = Some(*geom);
+                            ResizeSource::NextStepMap
+                        } else {
+                            ResizeSource::None
+                        };
+
+                    let decoded = wm_try!(decode_all(
                         &file_plan.location,
                         file_plan.format,
                         file_plan.frame_select.as_ref(),
-                        file_plan.decode_options,
+                        decode_options,
                         &self.limits,
                         start,
                     ));
+                    let mut images = decoded.frames;
+                    let ops_start = match (decoded.resize_applied, resize_source) {
+                        (true, ResizeSource::FilePlanFirstOp) => 1,
+                        (true, ResizeSource::NextStepMap) => {
+                            step_idx += 1;
+                            0
+                        }
+                        _ => 0,
+                    };
 
                     for image in &mut images {
                         self.limits.check_deadline(start)?;
                         if let Some(ms) = file_plan.delay_ms {
                             image.animation.delay_ms = ms;
                         }
-                        for operation in &file_plan.ops {
+                        for operation in &file_plan.ops[ops_start..] {
                             self.limits.check_deadline(start)?;
                             operation.execute(image)?;
                         }

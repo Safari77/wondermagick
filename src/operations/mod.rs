@@ -23,6 +23,8 @@ mod prune;
 pub use prune::PruneConfig;
 mod despeckle;
 mod resize;
+#[cfg(feature = "svg")]
+pub(crate) use resize::compute_dimensions_for_size;
 mod skeleton;
 mod unsharpen;
 pub use despeckle::DespeckleConfig;

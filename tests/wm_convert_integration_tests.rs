@@ -1527,4 +1527,94 @@ fn test_svg_and_svgz_reading_cli() {
     let list_fmt = Command::new(binary).args(["-list", "format"]).output().unwrap();
     assert!(list_fmt.status.success());
     assert!(String::from_utf8_lossy(&list_fmt.stdout).contains("SVG"));
+
+    // 7. Output sizing via standard wondermagick syntax: -resize (after/before) and [WxH] read mod
+    let circle_svg = concat!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">"##,
+        r##"<circle cx="4" cy="4" r="3" fill="#ff0000"/>"##,
+        r##"</svg>"##,
+    );
+    let circle_path = dir.path().join("circle.svg");
+    std::fs::write(&circle_path, circle_svg).expect("write circle.svg");
+
+    // 7a. `icon.svg -resize 256x256 out.png` renders crisp native vector at 256x256
+    let resize_after_out = dir.path().join("circle_256.png");
+    let res_after = Command::new(binary)
+        .args([
+            "-background",
+            "white",
+            circle_path.to_str().unwrap(),
+            "-resize",
+            "256x256",
+            resize_after_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("svg -resize failed");
+    assert!(res_after.status.success(), "stderr: {}", String::from_utf8_lossy(&res_after.stderr));
+    let crisp = image::open(&resize_after_out).expect("open circle_256.png").to_rgba8();
+    assert_eq!((crisp.width(), crisp.height()), (256, 256));
+    let transition_px = (128..256)
+        .filter(|&x| {
+            let g = crisp.get_pixel(x, 128).0[1];
+            g > 5 && g < 250
+        })
+        .count();
+    assert!(
+        transition_px <= 3,
+        "expected vector-native sharp edge from `-resize`, got {transition_px} transition pixels"
+    );
+
+    // 7b. `icon.svg -resize 200% out.png` must NOT double-scale (exact 48x32, not 96x64)
+    let pct_out = dir.path().join("graphic_200pct.png");
+    let res_pct = Command::new(binary)
+        .args([svg_path.to_str().unwrap(), "-resize", "200%", pct_out.to_str().unwrap()])
+        .output()
+        .expect("svg -resize 200% failed");
+    assert!(res_pct.status.success(), "stderr: {}", String::from_utf8_lossy(&res_pct.stderr));
+    let pct_img = image::open(&pct_out).expect("open graphic_200pct.png");
+    assert_eq!((pct_img.width(), pct_img.height()), (48, 32));
+
+    // 7c. Global `-resize 120x120! icon.svg out.png`
+    let global_out = dir.path().join("graphic_global.png");
+    let res_global = Command::new(binary)
+        .args(["-resize", "120x120!", svg_path.to_str().unwrap(), global_out.to_str().unwrap()])
+        .output()
+        .expect("global -resize svg failed");
+    assert!(res_global.status.success(), "stderr: {}", String::from_utf8_lossy(&res_global.stderr));
+    let global_img = image::open(&global_out).expect("open graphic_global.png");
+    assert_eq!((global_img.width(), global_img.height()), (120, 120));
+
+    // 7d. Read modifier `graphic.svg[120x]`
+    let mod_out = dir.path().join("graphic_mod.png");
+    let res_mod = Command::new(binary)
+        .args([&format!("{}[120x]", svg_path.display()), mod_out.to_str().unwrap()])
+        .output()
+        .expect("svg[120x] failed");
+    assert!(res_mod.status.success(), "stderr: {}", String::from_utf8_lossy(&res_mod.stderr));
+    let mod_img = image::open(&mod_out).expect("open graphic_mod.png");
+    assert_eq!((mod_img.width(), mod_img.height()), (120, 80));
+
+    // 7e. Large native SVG downsized via `-resize 64x64` succeeds under `-limit width 100`
+    let huge_svg_path = dir.path().join("huge.svg");
+    std::fs::write(
+        &huge_svg_path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="5000" height="5000"><rect width="5000" height="5000" fill="#00ff00"/></svg>"##,
+    )
+    .expect("write huge.svg");
+    let small_out = dir.path().join("huge_to_64.png");
+    let res_down = Command::new(binary)
+        .args([
+            "-limit",
+            "width",
+            "100",
+            huge_svg_path.to_str().unwrap(),
+            "-resize",
+            "64x64",
+            small_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("downscaled huge svg failed");
+    assert!(res_down.status.success(), "stderr: {}", String::from_utf8_lossy(&res_down.stderr));
+    let small_img = image::open(&small_out).expect("open huge_to_64.png");
+    assert_eq!((small_img.width(), small_img.height()), (64, 64));
 }

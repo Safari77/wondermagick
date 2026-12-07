@@ -275,48 +275,55 @@ fn select_default_algorithm(
 
 #[must_use]
 fn compute_dimensions(image: &DynamicImage, geometry: &ResizeGeometry) -> (u32, u32) {
+    compute_dimensions_for_size(image.width(), image.height(), geometry)
+}
+
+#[must_use]
+pub(crate) fn compute_dimensions_for_size(
+    src_width: u32,
+    src_height: u32,
+    geometry: &ResizeGeometry,
+) -> (u32, u32) {
     // imagemagick treats many illegal resize geometries as a no-op,
     // which end up parsed as blank geometries; exit immediately to avoid tripping assertions later
     if *geometry == ResizeGeometry::default() {
-        return (image.width(), image.height());
+        return (src_width, src_height);
     }
     let constraint = geometry.constraint;
     match geometry.target {
         ResizeTarget::Size { width, height, ignore_aspect_ratio } => {
             if ignore_aspect_ratio {
-                let width = compute_dimension(image.width(), width, &constraint);
-                let height = compute_dimension(image.height(), height, &constraint);
+                let width = compute_dimension(src_width, width, &constraint);
+                let height = compute_dimension(src_height, height, &constraint);
                 (width, height)
             } else {
-                preserve_aspect_ratio(image, width, height, &constraint)
+                preserve_aspect_ratio(src_width, src_height, width, height, &constraint)
             }
         }
         ResizeTarget::Percentage { width, height } => {
             // return early on a no-op
             if height == 100.0 && (width.is_none() || width == Some(100.0)) {
-                (image.width(), image.height())
+                (src_width, src_height)
             } else {
                 let width = match width {
-                    Some(percent) => apply_percentage(image.width(), percent),
-                    None => image.width(),
+                    Some(percent) => apply_percentage(src_width, percent),
+                    None => src_width,
                 };
-                let height = apply_percentage(image.height(), height);
+                let height = apply_percentage(src_height, height);
                 (width, height)
             }
         }
         ResizeTarget::Area(area) => {
-            let (width, height) = size_with_max_area(image.width(), image.height(), area);
+            let (width, height) = size_with_max_area(src_width, src_height, area);
             match constraint {
                 ResizeConstraint::Unconstrained => (width, height),
-                ResizeConstraint::OnlyEnlarge => {
-                    (width.max(image.width()), height.max(image.height()))
-                }
-                ResizeConstraint::OnlyShrink => {
-                    (width.min(image.width()), height.min(image.height()))
-                }
+                ResizeConstraint::OnlyEnlarge => (width.max(src_width), height.max(src_height)),
+                ResizeConstraint::OnlyShrink => (width.min(src_width), height.min(src_height)),
             }
         }
-        ResizeTarget::FullyCover { width, height } => cover_area(image, width, height),
+        ResizeTarget::FullyCover { width, height } => {
+            cover_area(src_width, src_height, width, height)
+        }
     }
 }
 
@@ -349,17 +356,18 @@ fn compute_dimension(
 #[must_use]
 /// Returns `(width, height)`
 fn preserve_aspect_ratio(
-    image: &DynamicImage,
+    src_width: u32,
+    src_height: u32,
     target_width: Option<u32>,
     target_height: Option<u32>,
     constraint: &ResizeConstraint,
 ) -> (u32, u32) {
     assert!(target_width.is_some() || target_height.is_some());
     let target_width =
-        compute_dimension(image.width(), Some(target_width.unwrap_or(u32::MAX)), constraint);
+        compute_dimension(src_width, Some(target_width.unwrap_or(u32::MAX)), constraint);
     let target_height =
-        compute_dimension(image.height(), Some(target_height.unwrap_or(u32::MAX)), constraint);
-    let image_ratio = Fraction::new(image.width(), image.height());
+        compute_dimension(src_height, Some(target_height.unwrap_or(u32::MAX)), constraint);
+    let image_ratio = Fraction::new(src_width, src_height);
     let target_ratio = Fraction::new(target_width, target_height);
     use std::cmp::Ordering;
     match image_ratio.cmp(&target_ratio) {
@@ -384,10 +392,15 @@ fn preserve_aspect_ratio(
 /// Almost a carbon copy of `preserve_aspect_ratio()`, but fits to cover the whole area
 /// instead of fitting inside it.
 /// Returns `(width, height)`
-fn cover_area(image: &DynamicImage, target_width: u32, target_height: u32) -> (u32, u32) {
+fn cover_area(
+    src_width: u32,
+    src_height: u32,
+    target_width: u32,
+    target_height: u32,
+) -> (u32, u32) {
     // Literally the only implementation difference from preserve_aspect_ratio is the swapped contents
     // of Ordering::Less and Ordering::Greater branches
-    let image_ratio = Fraction::new(image.width(), image.height());
+    let image_ratio = Fraction::new(src_width, src_height);
     let target_ratio = Fraction::new(target_width, target_height);
     use std::cmp::Ordering;
     match image_ratio.cmp(&target_ratio) {
@@ -432,45 +445,40 @@ mod tests {
 
     #[test]
     fn preserve_aspect_ratio_wide() {
-        let image = DynamicImage::new_rgb8(800, 600);
         assert_eq!(
-            preserve_aspect_ratio(&image, Some(100), Some(100), &ResizeConstraint::Unconstrained),
+            preserve_aspect_ratio(800, 600, Some(100), Some(100), &ResizeConstraint::Unconstrained),
             (100, 75)
         );
     }
 
     #[test]
     fn preserve_aspect_ratio_wide_upscale() {
-        let image = DynamicImage::new_rgb8(100, 75);
         assert_eq!(
-            preserve_aspect_ratio(&image, Some(800), Some(800), &ResizeConstraint::Unconstrained),
+            preserve_aspect_ratio(100, 75, Some(800), Some(800), &ResizeConstraint::Unconstrained),
             (800, 600)
         );
     }
 
     #[test]
     fn preserve_aspect_ratio_narrow() {
-        let image = DynamicImage::new_rgb8(600, 800);
         assert_eq!(
-            preserve_aspect_ratio(&image, Some(100), Some(100), &ResizeConstraint::Unconstrained),
+            preserve_aspect_ratio(600, 800, Some(100), Some(100), &ResizeConstraint::Unconstrained),
             (75, 100)
         );
     }
 
     #[test]
     fn preserve_aspect_ratio_narrow_upscale() {
-        let image = DynamicImage::new_rgb8(75, 100);
         assert_eq!(
-            preserve_aspect_ratio(&image, Some(800), Some(800), &ResizeConstraint::Unconstrained),
+            preserve_aspect_ratio(75, 100, Some(800), Some(800), &ResizeConstraint::Unconstrained),
             (600, 800)
         );
     }
 
     #[test]
     fn preserve_aspect_ratio_same() {
-        let image = DynamicImage::new_rgb8(800, 800);
         assert_eq!(
-            preserve_aspect_ratio(&image, Some(100), Some(100), &ResizeConstraint::Unconstrained),
+            preserve_aspect_ratio(800, 800, Some(100), Some(100), &ResizeConstraint::Unconstrained),
             (100, 100)
         );
     }

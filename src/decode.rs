@@ -6,7 +6,8 @@ use image::{Delay, DynamicImage, ImageFormat, ImageReader, ImageReaderOptions};
 
 use crate::{
     arg_parsers::{
-        Color, Density, DensityUnits, FileFormat, FrameSelection, Location, ResourceLimits,
+        Color, Density, DensityUnits, FileFormat, FrameSelection, Location, ResizeGeometry,
+        ResourceLimits,
     },
     error::MagickError,
     image::{FrameMeta, Image, InputProperties},
@@ -23,6 +24,15 @@ pub struct DecodeOptions {
     pub density: Option<Density>,
     pub units: DensityUnits,
     pub background: Option<Color>,
+    /// Optional target resize geometry fused directly into vector rasterization (e.g. SVG).
+    pub resize: Option<ResizeGeometry>,
+}
+
+/// Decoded image frames along with whether `DecodeOptions::resize` was already applied during decode.
+#[derive(Debug)]
+pub struct DecodedFrames {
+    pub frames: Vec<Image>,
+    pub resize_applied: bool,
 }
 
 /// Decodes a single image (the first frame if the source is animated or multi-page).
@@ -35,7 +45,8 @@ pub fn decode(location: &Location, format: Option<FileFormat>) -> Result<Image, 
         DecodeOptions::default(),
         &ResourceLimits::default(),
         Instant::now(),
-    )?;
+    )?
+    .frames;
     frames.drain(..1).next().ok_or_else(|| wm_err!("decoded image contained no frames"))
 }
 
@@ -48,11 +59,16 @@ pub fn decode_all(
     options: DecodeOptions,
     limits: &ResourceLimits,
     start: Instant,
-) -> Result<Vec<Image>, MagickError> {
+) -> Result<DecodedFrames, MagickError> {
     limits.check_deadline(start)?;
 
     let raw_bytes = match format {
-        Some(FileFormat::IgnoreFile) => return Ok(vec![blank_image(location)]),
+        Some(FileFormat::IgnoreFile) => {
+            return Ok(DecodedFrames {
+                frames: vec![blank_image(location)],
+                resize_applied: false,
+            });
+        }
         Some(FileFormat::Pdf) => {
             return Err(wm_err!(
                 "PDF input decoding is not supported (multi-page PDF export only)"
@@ -70,15 +86,21 @@ pub fn decode_all(
         _ => read_location_bytes(location, limits)?,
     };
 
-    let mut frames = match format {
+    let mut decoded = match format {
         #[cfg(feature = "jpeg2000")]
-        Some(FileFormat::Jpeg2000) => vec![decode_jpeg2000(&raw_bytes, location, limits)?],
+        Some(FileFormat::Jpeg2000) => DecodedFrames {
+            frames: vec![decode_jpeg2000(&raw_bytes, location, limits)?],
+            resize_applied: false,
+        },
         #[cfg(feature = "svg")]
-        Some(FileFormat::Svg) => vec![decode_svg(&raw_bytes, location, options, limits)?],
+        Some(FileFormat::Svg) => DecodedFrames {
+            frames: vec![decode_svg(&raw_bytes, location, options, limits)?],
+            resize_applied: options.resize.is_some(),
+        },
         _ => decode_auto(&raw_bytes, location, format, options, limits, start)?,
     };
 
-    if frames.is_empty() {
+    if decoded.frames.is_empty() {
         return Err(wm_err!(
             "no image frames decoded from '{}'",
             location.to_filename().to_string_lossy()
@@ -86,17 +108,17 @@ pub fn decode_all(
     }
 
     if let Some(sel) = frame_select {
-        let indices = sel.resolve(frames.len())?;
+        let indices = sel.resolve(decoded.frames.len())?;
         limits.check_frame_count(indices.len())?;
         let mut selected = Vec::with_capacity(indices.len());
         for idx in indices {
-            selected.push(frames[idx].clone());
+            selected.push(decoded.frames[idx].clone());
         }
-        frames = selected;
+        decoded.frames = selected;
     }
 
     limits.check_deadline(start)?;
-    Ok(frames)
+    Ok(decoded)
 }
 
 fn decode_auto(
@@ -106,7 +128,7 @@ fn decode_auto(
     options: DecodeOptions,
     limits: &ResourceLimits,
     start: Instant,
-) -> Result<Vec<Image>, MagickError> {
+) -> Result<DecodedFrames, MagickError> {
     let explicit_format = match format {
         Some(FileFormat::Apng) => Some(ImageFormat::Png),
         Some(FileFormat::Format(fmt)) => Some(fmt),
@@ -115,11 +137,17 @@ fn decode_auto(
 
     #[cfg(feature = "jpeg2000")]
     if explicit_format.is_none() && is_jpeg2000_bytes(raw_bytes) {
-        return Ok(vec![decode_jpeg2000(raw_bytes, location, limits)?]);
+        return Ok(DecodedFrames {
+            frames: vec![decode_jpeg2000(raw_bytes, location, limits)?],
+            resize_applied: false,
+        });
     }
     #[cfg(feature = "svg")]
     if explicit_format.is_none() && is_svg_input(location, raw_bytes) {
-        return Ok(vec![decode_svg(raw_bytes, location, options, limits)?]);
+        return Ok(DecodedFrames {
+            frames: vec![decode_svg(raw_bytes, location, options, limits)?],
+            resize_applied: options.resize.is_some(),
+        });
     }
     #[cfg(not(feature = "svg"))]
     let _ = options;
@@ -133,13 +161,14 @@ fn decode_auto(
         }
     };
 
-    match detected_format {
+    let frames = match detected_format {
         #[cfg(feature = "tiff")]
-        Some(ImageFormat::Tiff) => decode_tiff_pages(raw_bytes, location, limits, start),
+        Some(ImageFormat::Tiff) => decode_tiff_pages(raw_bytes, location, limits, start)?,
         #[cfg(feature = "png")]
-        Some(ImageFormat::Png) => decode_png_or_apng(raw_bytes, location, limits, start),
-        _ => decode_reader_sequence(raw_bytes, location, detected_format, limits, start),
-    }
+        Some(ImageFormat::Png) => decode_png_or_apng(raw_bytes, location, limits, start)?,
+        _ => decode_reader_sequence(raw_bytes, location, detected_format, limits, start)?,
+    };
+    Ok(DecodedFrames { frames, resize_applied: false })
 }
 
 fn read_location_bytes(
@@ -694,8 +723,12 @@ fn decode_svg(
         return Err(wm_err!("SVG target dimensions exceed supported range"));
     }
     // Range verified above: finite, >= 1.0, and <= u32::MAX.
-    let width = target_w_f as u32;
-    let height = target_h_f as u32;
+    let base_w = target_w_f as u32;
+    let base_h = target_h_f as u32;
+    let (width, height) = match options.resize {
+        Some(resize) => crate::operations::compute_dimensions_for_size(base_w, base_h, &resize),
+        None => (base_w, base_h),
+    };
 
     // Validate dimensions, pixel area, and estimated RGBA8 footprint BEFORE allocating pixmap.
     limits.check_dimensions(width, height, 4)?;
@@ -842,6 +875,7 @@ mod svg_tests {
             density: Some(Density { x: 192, y: 96 }),
             units: DensityUnits::PixelsPerInch,
             background: Some(Color::from_rgba8(10, 20, 240, 255)),
+            resize: None,
         };
         let img = decode_svg(
             SAMPLE_SVG.as_bytes(),
@@ -861,6 +895,7 @@ mod svg_tests {
             density: Some(Density { x: 96, y: 96 }),
             units: DensityUnits::PixelsPerCentimeter,
             background: None,
+            resize: None,
         };
         let ppcm_img = decode_svg(
             SAMPLE_SVG.as_bytes(),
@@ -889,7 +924,8 @@ mod svg_tests {
             &ResourceLimits::default(),
             Instant::now(),
         )
-        .expect("extensionless SVGZ should auto-detect and decode");
+        .expect("extensionless SVGZ should auto-detect and decode")
+        .frames;
 
         assert_eq!(frames.len(), 1);
         let rgba = frames[0].pixels.to_rgba8();
@@ -941,5 +977,83 @@ mod svg_tests {
 
         // External file must NOT be loaded, so canvas stays transparent.
         assert_eq!(img.pixels.to_rgba8().get_pixel(4, 4).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn decodes_svg_directly_at_resize_geometry_with_sharp_vector_edges() {
+        use std::str::FromStr;
+
+        // 1. Geometry variants on 20x10 SVG
+        let fit = decode_svg(
+            SAMPLE_SVG.as_bytes(),
+            &Location::Path("sample.svg".into()),
+            DecodeOptions {
+                resize: Some(ResizeGeometry::from_str("200x200").unwrap()),
+                ..DecodeOptions::default()
+            },
+            &ResourceLimits::default(),
+        )
+        .expect("fit resize should succeed");
+        assert_eq!((fit.pixels.width(), fit.pixels.height()), (200, 100));
+
+        let exact = decode_svg(
+            SAMPLE_SVG.as_bytes(),
+            &Location::Path("sample.svg".into()),
+            DecodeOptions {
+                resize: Some(ResizeGeometry::from_str("100x100!").unwrap()),
+                ..DecodeOptions::default()
+            },
+            &ResourceLimits::default(),
+        )
+        .expect("exact resize should succeed");
+        assert_eq!((exact.pixels.width(), exact.pixels.height()), (100, 100));
+
+        // Combined -density 192 (40x20) + 200% resize => 80x40
+        let combo = decode_svg(
+            SAMPLE_SVG.as_bytes(),
+            &Location::Path("sample.svg".into()),
+            DecodeOptions {
+                density: Some(Density { x: 192, y: 192 }),
+                resize: Some(ResizeGeometry::from_str("200%").unwrap()),
+                ..DecodeOptions::default()
+            },
+            &ResourceLimits::default(),
+        )
+        .expect("density + percent resize should succeed");
+        assert_eq!((combo.pixels.width(), combo.pixels.height()), (80, 40));
+
+        // 2. Vector sharpness: an 8x8 SVG with a sharp circle rendered at 256x256 must have a
+        //    razor-sharp (<= 3px) transition across the boundary, unlike a blurry upscaled 8x8 bitmap.
+        let circle_svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">"#,
+            r#"<circle cx="4" cy="4" r="3" fill="rgb(255,0,0)"/>"#,
+            r#"</svg>"#,
+        );
+        let crisp = decode_svg(
+            circle_svg.as_bytes(),
+            &Location::Path("circle.svg".into()),
+            DecodeOptions {
+                background: Some(Color::WHITE),
+                resize: Some(ResizeGeometry::from_str("256x256").unwrap()),
+                ..DecodeOptions::default()
+            },
+            &ResourceLimits::default(),
+        )
+        .expect("vector-native 256x256 render should succeed");
+
+        let rgba = crisp.pixels.to_rgba8();
+        assert_eq!((rgba.width(), rgba.height()), (256, 256));
+        // Scan right half of the horizontal midline (y = 128) from center (x = 128) to edge (x = 255).
+        // Circle radius is 3/8 * 256 = 96px -> boundary at x = 224.
+        let transition_pixels = (128..256)
+            .filter(|&x| {
+                let g = rgba.get_pixel(x, 128).0[1];
+                g > 5 && g < 250
+            })
+            .count();
+        assert!(
+            transition_pixels <= 3,
+            "expected razor-sharp vector edge (<=3 transition px), got {transition_pixels}"
+        );
     }
 }
