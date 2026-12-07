@@ -783,66 +783,186 @@ fn detect_paper_contour(
         lab_b[i] = lab.b;
     }
 
-    // Collect outer border samples (3px frame) for robust desk color median
-    let border_thickness = 3usize.min(w / 4).min(h / 4).max(1);
-    let mut b_l = Vec::new();
-    let mut b_a = Vec::new();
-    let mut b_b = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            if x < border_thickness
-                || x >= w - border_thickness
-                || y < border_thickness
-                || y >= h - border_thickness
-            {
+    // 1. Estimate interior light-paper prototype (bright, low-chroma neutral pixels in central 70%)
+    let ix0 = (w * 15) / 100;
+    let ix1 = (w * 85) / 100;
+    let iy0 = (h * 15) / 100;
+    let iy1 = (h * 85) / 100;
+
+    let mut interior_scored: Vec<(f32, usize)> = Vec::with_capacity((ix1 - ix0) * (iy1 - iy0));
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            let i = y * w + x;
+            let chroma = (lab_a[i] * lab_a[i] + lab_b[i] * lab_b[i]).sqrt();
+            // Paper whiteness strongly favors bright, neutral/low-chroma pixels over colored wood/shadows
+            let whiteness = lab_l[i] - 1.5 * chroma;
+            interior_scored.push((whiteness, i));
+        }
+    }
+    interior_scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let top_start = (interior_scored.len() * 3) / 4;
+    let top_slice = &interior_scored[top_start..];
+    let mut p_ls: Vec<f32> = top_slice.iter().map(|&(_, i)| lab_l[i]).collect();
+    let mut p_as: Vec<f32> = top_slice.iter().map(|&(_, i)| lab_a[i]).collect();
+    let mut p_bs: Vec<f32> = top_slice.iter().map(|&(_, i)| lab_b[i]).collect();
+    let paper_l = median_f32(&mut p_ls);
+    let paper_a = median_f32(&mut p_as);
+    let paper_b = median_f32(&mut p_bs);
+    let paper_chroma = (paper_a * paper_a + paper_b * paper_b).sqrt();
+    let paper_whiteness = paper_l - 1.5 * paper_chroma;
+
+    // 2. Sample each of the 4 outer borders separately so uneven table lighting (e.g. darker top,
+    //    brighter bottom on a wooden bench) gets an accurate prototype per side!
+    let border_thickness = 4usize.min(w / 6).min(h / 6).max(1);
+    let mut all_b_l = Vec::new();
+    let mut all_b_a = Vec::new();
+    let mut all_b_b = Vec::new();
+
+    let mut edge_protos: Vec<(f32, f32, f32)> = Vec::with_capacity(5);
+    let collect_edge = |xs: std::ops::Range<usize>,
+                        ys: std::ops::Range<usize>,
+                        all_l: &mut Vec<f32>,
+                        all_a: &mut Vec<f32>,
+                        all_b: &mut Vec<f32>|
+     -> Option<(f32, f32, f32)> {
+        let mut el = Vec::new();
+        let mut ea = Vec::new();
+        let mut eb = Vec::new();
+        for y in ys {
+            for x in xs.clone() {
                 let i = y * w + x;
-                b_l.push(lab_l[i]);
-                b_a.push(lab_a[i]);
-                b_b.push(lab_b[i]);
+                el.push(lab_l[i]);
+                ea.push(lab_a[i]);
+                eb.push(lab_b[i]);
+                all_l.push(lab_l[i]);
+                all_a.push(lab_a[i]);
+                all_b.push(lab_b[i]);
             }
         }
-    }
-
-    let med_l = median_f32(&mut b_l);
-    let med_a = median_f32(&mut b_a);
-    let med_b = median_f32(&mut b_b);
-
-    // Distance from border background in perceptual OKLab
-    let mut dists = vec![0.0f32; w * h];
-    let mut max_d = 0.0f32;
-    for i in 0..(w * h) {
-        let dl = lab_l[i] - med_l;
-        let da = (lab_a[i] - med_a) * 1.4;
-        let db = (lab_b[i] - med_b) * 1.4;
-        let d = (dl * dl + da * da + db * db).sqrt();
-        dists[i] = d;
-        if d > max_d {
-            max_d = d;
+        if el.is_empty() {
+            return None;
         }
+        Some((median_f32(&mut el), median_f32(&mut ea), median_f32(&mut eb)))
+    };
+
+    for proto in [
+        collect_edge(0..w, 0..border_thickness, &mut all_b_l, &mut all_b_a, &mut all_b_b),
+        collect_edge(0..w, (h - border_thickness)..h, &mut all_b_l, &mut all_b_a, &mut all_b_b),
+        collect_edge(0..border_thickness, 0..h, &mut all_b_l, &mut all_b_a, &mut all_b_b),
+        collect_edge((w - border_thickness)..w, 0..h, &mut all_b_l, &mut all_b_a, &mut all_b_b),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        edge_protos.push(proto);
     }
 
-    // If the entire image looks like the border color (e.g. tightly cropped book page), bail out
-    if max_d < 0.09 {
-        return None;
-    }
+    let med_l = median_f32(&mut all_b_l);
+    let med_a = median_f32(&mut all_b_a);
+    let med_b = median_f32(&mut all_b_b);
+    let med_chroma = (med_a * med_a + med_b * med_b).sqrt();
+    let border_whiteness = med_l - 1.5 * med_chroma;
+    edge_protos.push((med_l, med_a, med_b));
 
-    // Quantize distance to 0..255 and find Otsu threshold
-    let inv_max = 255.0 / max_d;
-    let mut hist = [0u64; 256];
-    let mut q_dists = vec![0u8; w * h];
-    for i in 0..(w * h) {
-        let q = (dists[i] * inv_max).round().clamp(0.0, 255.0) as u8;
-        q_dists[i] = q;
-        hist[usize::from(q)] += 1;
-    }
+    let lab_dist = |i: usize, tl: f32, ta: f32, tb: f32, l_w: f32, c_w: f32| -> f32 {
+        let dl = (lab_l[i] - tl) * l_w;
+        let da = (lab_a[i] - ta) * c_w;
+        let db = (lab_b[i] - tb) * c_w;
+        (dl * dl + da * da + db * db).sqrt()
+    };
 
-    let otsu_q = compute_otsu_threshold(&hist);
-    // Guard against weak noise separation
-    let thresh_d = (f32::from(otsu_q) / inv_max).max(0.055);
+    // Filter out any edge prototype that is actually paper (e.g. if the page touches one border)
+    let table_protos: Vec<(f32, f32, f32)> = edge_protos
+        .iter()
+        .copied()
+        .filter(|&(tl, ta, tb)| {
+            let dl = (tl - paper_l) * 0.85;
+            let da = (ta - paper_a) * 3.0;
+            let db = (tb - paper_b) * 3.0;
+            (dl * dl + da * da + db * db).sqrt() > 0.08
+        })
+        .collect();
 
-    let mut mask: Vec<bool> = dists.iter().map(|&d| d > thresh_d).collect();
+    // If every border matches the interior paper color, the image is tightly cropped (no desk visible)
+    let is_light_paper_on_table =
+        paper_whiteness > border_whiteness + 0.06 && !table_protos.is_empty();
 
-    // Morphological closing (dilate -> erode) to bridge dark fold shadows & text near margins
+    let mut mask = if is_light_paper_on_table {
+        // Two-prototype classification: pixel is paper iff strictly closer to paper than to ANY
+        // table-edge prototype. Dark shadows on the table match the dark table edge and are far
+        // from white paper, so they NEVER get misclassified as paper!
+        let mut scores = vec![0.0f32; w * h];
+        let mut min_s = f32::INFINITY;
+        let mut max_s = f32::NEG_INFINITY;
+
+        for (i, slot) in scores.iter_mut().enumerate() {
+            let d_paper = lab_dist(i, paper_l, paper_a, paper_b, 0.85, 3.0);
+            let mut d_table = f32::INFINITY;
+            for &(tl, ta, tb) in &table_protos {
+                d_table = d_table.min(lab_dist(i, tl, ta, tb, 0.85, 3.0));
+            }
+            let s = d_table - d_paper;
+            *slot = s;
+            if s < min_s {
+                min_s = s;
+            }
+            if s > max_s {
+                max_s = s;
+            }
+        }
+
+        if max_s - min_s < 0.08 || max_s <= 0.02 {
+            return None;
+        }
+
+        // Refine threshold near 0 via Otsu on scores, clamped safely above negative table scores
+        let inv_span = 255.0 / (max_s - min_s);
+        let mut hist = [0u64; 256];
+        for &s in &scores {
+            let q = ((s - min_s) * inv_span).round().clamp(0.0, 255.0) as u8;
+            hist[usize::from(q)] += 1;
+        }
+        let otsu_s = min_s + f32::from(compute_otsu_threshold(&hist)) / inv_span;
+        // Clamp threshold so background table pixels (s < 0) are never accepted as paper
+        let thresh_s = otsu_s.clamp(0.0, max_s * 0.45);
+        // Minimum lightness floor relative to paper prevents very dark shadows from joining paper
+        let min_paper_l = (paper_l - 0.50).max(0.22);
+
+        scores
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| s > thresh_s && lab_l[i] >= min_paper_l)
+            .collect::<Vec<bool>>()
+    } else {
+        // Fallback for dark page on bright white table: distance from border median
+        let mut dists = vec![0.0f32; w * h];
+        let mut max_d = 0.0f32;
+        for (i, slot) in dists.iter_mut().enumerate() {
+            let d = lab_dist(i, med_l, med_a, med_b, 1.0, 1.8);
+            *slot = d;
+            if d > max_d {
+                max_d = d;
+            }
+        }
+        if max_d < 0.09 {
+            return None;
+        }
+        let inv_max = 255.0 / max_d;
+        let mut hist = [0u64; 256];
+        for &d in &dists {
+            let q = (d * inv_max).round().clamp(0.0, 255.0) as u8;
+            hist[usize::from(q)] += 1;
+        }
+        let otsu_q = compute_otsu_threshold(&hist);
+        let thresh_d = (f32::from(otsu_q) / inv_max).max(0.06);
+        dists.iter().map(|&d| d > thresh_d).collect()
+    };
+
+    // Morphological opening (erode -> dilate) breaks thin glare/grain bridges on the table first,
+    // then closing (dilate -> erode) bridges dark fold shadows & text near paper margins.
+    mask = morph_erode(&mask, w, h, 2);
+    mask = morph_dilate(&mask, w, h, 2);
     mask = morph_dilate(&mask, w, h, 3);
     mask = morph_erode(&mask, w, h, 3);
 
@@ -3107,6 +3227,94 @@ mod tests {
             blob_sample[0] < 160,
             "left-edge blob should remain intact inside flattened page without being carved away, got {:?}",
             blob_sample
+        );
+    }
+
+    #[test]
+    fn folded_white_paper_on_variably_lit_wooden_table_ignores_dark_top_table_corners() {
+        // 180x180 photo of a wooden table whose top is heavily shadowed/dark (L low) and whose
+        // bottom is warmer/brighter wood — previously unsigned border distance misclassified the
+        // dark top table as foreground paper, pulling both TOP corners to (0,0) and (W-1,0)!
+        let mut buf = RgbImage::new(180, 180);
+        for y in 0..180 {
+            let t_y = f64::from(y) / 180.0;
+            // Top of table is dark shadow (35,25,18), bottom is bright warm wood (165,118,75)
+            let r = (35.0 + 130.0 * t_y).round() as u8;
+            let g = (25.0 + 93.0 * t_y).round() as u8;
+            let b = (18.0 + 57.0 * t_y).round() as u8;
+            for x in 0..180 {
+                let grain = ((x as i32 * 5 + y as i32) % 9) as u8;
+                buf.put_pixel(x, y, Rgb([r.saturating_add(grain), g.saturating_add(grain / 2), b]));
+            }
+        }
+
+        // White sheet folded across the horizontal middle (pinched thinner in the center!)
+        // True paper occupies y = 36..152, x = 32..148 at top/bottom, pinching inward by 16px at y=94
+        for y in 36..=152 {
+            let v = (f64::from(y) - 36.0) / 116.0;
+            let pinch = 16.0 * (1.0 - (2.0 * v - 1.0).abs());
+            let x_l = (32.0 + pinch).round() as u32;
+            let x_r = (148.0 - pinch).round() as u32;
+            for x in x_l..=x_r {
+                // Slight fold shading near the center crease (still neutral paper color)
+                let shade = (242.0 - 38.0 * (-((v - 0.5) / 0.08).powi(2)).exp()).round() as u8;
+                buf.put_pixel(x, y, Rgb([shade, shade, shade]));
+            }
+        }
+
+        let contour = detect_paper_contour(&buf, 180, 180, ContourFit::Paper)
+            .expect("should detect white folded paper cleanly");
+        let [tl, tr, br, bl] = contour.corners;
+
+        // Top corners must stay on the actual paper (~y=36, x=32..148), NOT jump to image corners (0,0)/(179,0)
+        assert!(
+            tl.y >= 28.0 && tl.y <= 46.0 && tl.x >= 24.0 && tl.x <= 44.0,
+            "TL corner must match paper top-left (~32,36), got ({:.1},{:.1})",
+            tl.x,
+            tl.y
+        );
+        assert!(
+            tr.y >= 28.0 && tr.y <= 46.0 && tr.x >= 136.0 && tr.x <= 156.0,
+            "TR corner must match paper top-right (~148,36), got ({:.1},{:.1})",
+            tr.x,
+            tr.y
+        );
+        assert!(
+            bl.y >= 142.0 && bl.y <= 160.0 && br.y >= 142.0 && br.y <= 160.0,
+            "bottom corners must match paper bottom (~y=152), got BL=({:.1},{:.1}) BR=({:.1},{:.1})",
+            bl.x,
+            bl.y,
+            br.x,
+            br.y
+        );
+
+        // Pinched center on left and right sides should track inward cleanly (not drift outward onto table)
+        let mid_left = contour.left.eval(0.5);
+        let mid_right = contour.right.eval(0.5);
+        assert!(
+            mid_left.x > tl.x + 8.0 && mid_right.x < tr.x - 8.0,
+            "should track pinched middle fold inward (mid_left.x={:.1}, mid_right.x={:.1})",
+            mid_left.x,
+            mid_right.x
+        );
+
+        // Full auto dewarp should unfold the pinched sheet into a clean bright paper rectangle
+        let mut img = test_image(DynamicImage::ImageRgb8(buf));
+        let cfg = DewarpConfig::parse_arg("auto").unwrap();
+        dewarp(&mut img, &cfg).unwrap();
+        let rgb = img.pixels.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        let bright = rgb
+            .as_raw()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180)
+            .count();
+        let total = (w as usize) * (h as usize);
+        assert!(
+            bright * 100 / total >= 92,
+            "unfolded output should be >=92% white paper without table corners, got {bright}/{total}"
         );
     }
 }
