@@ -94,6 +94,16 @@ pub enum Arg {
     Fx,
     Canvas,
     Tonemap,
+    BrightnessContrast,
+    Gamma,
+    Level,
+    AutoLevel,
+    AutoGamma,
+    SigmoidalContrast,
+    Modulate,
+    Clahe,
+    Profile,
+    Intent,
 }
 
 impl Arg {
@@ -141,6 +151,16 @@ impl Arg {
             Arg::Fx => true,
             Arg::Canvas => true,
             Arg::Tonemap => true,
+            Arg::BrightnessContrast => true,
+            Arg::Gamma => true,
+            Arg::Level => true,
+            Arg::AutoLevel => false,
+            Arg::AutoGamma => false,
+            Arg::SigmoidalContrast => true,
+            Arg::Modulate => true,
+            Arg::Clahe => true,
+            Arg::Profile => true,
+            Arg::Intent => true,
         }
     }
 
@@ -219,6 +239,34 @@ impl Arg {
             }
             Arg::Tonemap => {
                 "tonemap HDR image to SDR (use 'default' or cicp=9,16,0,1,nits=1000,tonemapping=rec2408)"
+            }
+            Arg::BrightnessContrast => {
+                "improve brightness / contrast of the image (format: brightness[xcontrast][%], range -100..100)"
+            }
+            Arg::Gamma => {
+                "level of gamma correction (-gamma g or r,g,b applies x^(1/g); +gamma applies x^g)"
+            }
+            Arg::Level => {
+                "adjust the level of image contrast (format: black[,white[,gamma]][%]; +level compresses range)"
+            }
+            Arg::AutoLevel => {
+                "automagically adjust color levels of image to span full dynamic range"
+            }
+            Arg::AutoGamma => "automagically adjust gamma level of image so mean maps to mid-gray",
+            Arg::SigmoidalContrast => {
+                "increase (-sigmoidal-contrast) or decrease (+sigmoidal-contrast) contrast using a sigmoidal curve (contrast[xmidpoint[%]])"
+            }
+            Arg::Modulate => {
+                "vary the brightness, saturation, and hue (format: brightness[,saturation[,hue[,hsl|oklch]]], 100=unchanged)"
+            }
+            Arg::Clahe => {
+                "contrast limited adaptive histogram equalization (use 'default' or WxH[%][+bins[+clip_limit]])"
+            }
+            Arg::Profile => {
+                "add/convert ICC color profile (-profile srgb|display-p3|adobe-rgb|bt2020|prophoto|gray|<file.icc>; +profile *|icc|exif|xmp|!icc,* removes profiles)"
+            }
+            Arg::Intent => {
+                "type of rendering intent for ICC conversion (perceptual, relative, saturation, absolute)"
             }
         }
     }

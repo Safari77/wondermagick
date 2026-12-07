@@ -329,3 +329,100 @@ fn combine_plus_is_precise() {
 
     assert!(!convert.status.success());
 }
+
+#[test]
+fn test_tone_and_color_controls_pipeline() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let output_path = format!("{}/tone_out.png", tmp_dir);
+    let _ = fs::remove_file(&output_path);
+
+    let convert = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-brightness-contrast",
+            "5x10%",
+            "-gamma",
+            "1.2",
+            "+gamma",
+            "1.1",
+            "-level",
+            "2%,98%,1.05",
+            "+level",
+            "1%,99%",
+            "-auto-level",
+            "-auto-gamma",
+            "-sigmoidal-contrast",
+            "3x50%",
+            "+sigmoidal-contrast",
+            "2x50%",
+            "-modulate",
+            "105,110,102",
+            "-modulate",
+            "100,105,100,oklch",
+            "-clahe",
+            "default",
+            &output_path,
+        ])
+        .output()
+        .expect("convert did not execute");
+
+    assert!(convert.status.success(), "stderr: {}", String::from_utf8_lossy(&convert.stderr));
+    assert!(std::path::Path::new(&output_path).exists());
+}
+
+#[test]
+fn test_icc_profile_conversion_and_strip() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let p3_path = format!("{}/p3_tagged.png", tmp_dir);
+    let srgb_path = format!("{}/srgb_converted.png", tmp_dir);
+    let stripped_path = format!("{}/srgb_stripped.png", tmp_dir);
+    for p in [&p3_path, &srgb_path, &stripped_path] {
+        let _ = fs::remove_file(p);
+    }
+
+    // Step 1: assign Display P3 profile and save
+    let tag_p3 = Command::new(binary)
+        .args(["./tests/sample.png", "-profile", "display-p3", &p3_path])
+        .output()
+        .expect("assign profile failed to execute");
+    assert!(tag_p3.status.success(), "stderr: {}", String::from_utf8_lossy(&tag_p3.stderr));
+
+    // Step 2: convert Display P3 -> sRGB using relative colorimetric intent
+    let convert_srgb = Command::new(binary)
+        .args([&p3_path, "-intent", "relative", "-profile", "srgb", &srgb_path])
+        .output()
+        .expect("convert profile failed to execute");
+    assert!(
+        convert_srgb.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&convert_srgb.stderr)
+    );
+
+    // Step 3: convert to sRGB and strip ICC profile via +profile
+    let strip_icc = Command::new(binary)
+        .args([&p3_path, "-profile", "srgb", "+profile", "icc", &stripped_path])
+        .output()
+        .expect("strip profile failed to execute");
+    assert!(strip_icc.status.success(), "stderr: {}", String::from_utf8_lossy(&strip_icc.stderr));
+
+    // Verify all outputs are valid readable PNGs and that the stripped file has no ICC chunk.
+    assert!(fs::metadata(&p3_path).unwrap().len() > 0);
+    assert!(fs::metadata(&srgb_path).unwrap().len() > 0);
+    assert!(fs::metadata(&stripped_path).unwrap().len() > 0);
+    let stripped_bytes = fs::read(&stripped_path).unwrap();
+    assert!(
+        !stripped_bytes.windows(4).any(|w| w == b"iCCP"),
+        "expected +profile icc to remove PNG iCCP chunk"
+    );
+    let srgb_bytes = fs::read(&srgb_path).unwrap();
+    assert!(
+        srgb_bytes.windows(4).any(|w| w == b"iCCP"),
+        "expected -profile srgb to embed PNG iCCP chunk"
+    );
+}

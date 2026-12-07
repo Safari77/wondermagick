@@ -44,6 +44,13 @@ pub mod canvas;
 pub use canvas::{CanvasConfig, canvas};
 mod tonemap;
 pub use tonemap::TonemapConfig;
+mod tone;
+pub use tone::{
+    BrightnessContrastConfig, ClaheConfig, GammaConfig, LevelConfig, ModulateConfig,
+    SigmoidalContrastConfig,
+};
+mod profile;
+pub use profile::{ProfileConfig, ProfileIntent, StripProfileConfig};
 
 use crate::{
     arg_parsers::{
@@ -92,6 +99,16 @@ pub enum Operation {
     Fx(FxConfig),
     Canvas(CanvasConfig),
     Tonemap(TonemapConfig),
+    BrightnessContrast(BrightnessContrastConfig),
+    Gamma(GammaConfig),
+    Level(LevelConfig),
+    AutoLevel,
+    AutoGamma,
+    SigmoidalContrast(SigmoidalContrastConfig),
+    Modulate(ModulateConfig),
+    Clahe(ClaheConfig),
+    Profile(ProfileConfig),
+    StripProfile(StripProfileConfig),
 }
 
 impl Operation {
@@ -136,6 +153,16 @@ impl Operation {
             Operation::Fx(config) => fx::fx(image, config),
             Operation::Canvas(config) => crate::operations::canvas(image, config),
             Operation::Tonemap(config) => tonemap::tonemap(image, config),
+            Operation::BrightnessContrast(config) => tone::brightness_contrast(image, config),
+            Operation::Gamma(config) => tone::gamma(image, config),
+            Operation::Level(config) => tone::level(image, config),
+            Operation::AutoLevel => tone::auto_level(image),
+            Operation::AutoGamma => tone::auto_gamma(image),
+            Operation::SigmoidalContrast(config) => tone::sigmoidal_contrast(image, config),
+            Operation::Modulate(config) => tone::modulate(image, config),
+            Operation::Clahe(config) => tone::clahe(image, config),
+            Operation::Profile(config) => profile::apply_profile(image, config),
+            Operation::StripProfile(config) => profile::strip_profile(image, config),
         }
     }
 
@@ -180,6 +207,18 @@ impl Operation {
             Fx(_) => (),
             Canvas(_) => (),
             Tonemap(_) => (),
+            BrightnessContrast(_) => (),
+            Gamma(_) => (),
+            Level(_) => (),
+            AutoLevel => (),
+            AutoGamma => (),
+            SigmoidalContrast(_) => (),
+            Modulate(_) => (),
+            Clahe(_) => (),
+            Profile(cfg) => {
+                cfg.intent = mods.intent;
+            }
+            StripProfile(_) => (),
         }
     }
 }

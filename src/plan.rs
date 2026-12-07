@@ -17,9 +17,11 @@ use crate::{
     error::MagickError,
     operations::Axis,
     operations::{
-        Bm3dConfig, Bm3dDebConfig, CanvasConfig, ConnectedComponentsConfig, DespeckleConfig,
-        FxConfig, MonochromeConfig, MorphologyConfig, NormalizeBackgroundConfig, Operation,
-        PhansalkarConfig, PruneConfig, QuantizeConfig, RewriteOperation, SauvolaConfig, TextConfig,
+        Bm3dConfig, Bm3dDebConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig,
+        ConnectedComponentsConfig, DespeckleConfig, FxConfig, GammaConfig, LevelConfig,
+        ModulateConfig, MonochromeConfig, MorphologyConfig, NormalizeBackgroundConfig, Operation,
+        PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
+        RewriteOperation, SauvolaConfig, SigmoidalContrastConfig, StripProfileConfig, TextConfig,
         TonemapConfig, WolfJolionConfig,
     },
     wm_try,
@@ -307,6 +309,77 @@ impl ExecutionPlan {
                 self.add_operation(Operation::Tonemap(config));
                 self.modifiers.strip.set_all(true);
             }
+            Arg::BrightnessContrast => {
+                let val_str = value.unwrap().to_str().ok_or_else(|| {
+                    ArgParseErr::with_msg("brightness-contrast: value is not valid UTF-8")
+                })?;
+                let config = BrightnessContrastConfig::parse_arg(val_str)?;
+                self.add_operation(Operation::BrightnessContrast(config));
+            }
+            Arg::Gamma => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("gamma: value is not valid UTF-8"))?;
+                let inverse = matches!(signed_arg.sign, ArgSign::Plus);
+                let config = GammaConfig::parse_arg(val_str, inverse)?;
+                self.add_operation(Operation::Gamma(config));
+            }
+            Arg::Level => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("level: value is not valid UTF-8"))?;
+                let inverse = matches!(signed_arg.sign, ArgSign::Plus);
+                let config = LevelConfig::parse_arg(val_str, inverse)?;
+                self.add_operation(Operation::Level(config));
+            }
+            Arg::AutoLevel => self.add_operation(Operation::AutoLevel),
+            Arg::AutoGamma => self.add_operation(Operation::AutoGamma),
+            Arg::SigmoidalContrast => {
+                let val_str = value.unwrap().to_str().ok_or_else(|| {
+                    ArgParseErr::with_msg("sigmoidal-contrast: value is not valid UTF-8")
+                })?;
+                let increase = matches!(signed_arg.sign, ArgSign::Minus);
+                let config = SigmoidalContrastConfig::parse_arg(val_str, increase)?;
+                self.add_operation(Operation::SigmoidalContrast(config));
+            }
+            Arg::Modulate => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("modulate: value is not valid UTF-8"))?;
+                let config = ModulateConfig::parse_arg(val_str)?;
+                self.add_operation(Operation::Modulate(config));
+            }
+            Arg::Clahe => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("clahe: value is not valid UTF-8"))?;
+                let config = ClaheConfig::parse_arg(val_str)?;
+                self.add_operation(Operation::Clahe(config));
+            }
+            Arg::Profile => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("profile: value is not valid UTF-8"))?;
+                if matches!(signed_arg.sign, ArgSign::Plus) {
+                    let config = StripProfileConfig::parse_arg(val_str)?;
+                    self.add_operation(Operation::StripProfile(config));
+                } else {
+                    let config = ProfileConfig::parse_arg(val_str, self.modifiers.intent)?;
+                    self.add_operation(Operation::Profile(config));
+                }
+            }
+            Arg::Intent => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("intent: value is not valid UTF-8"))?;
+                self.modifiers.intent = ProfileIntent::parse_arg(val_str)?;
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -564,6 +637,7 @@ pub struct Modifiers {
     pub identify_format: Option<IdentifyFormat>,
     pub filter: Option<Filter>,
     pub colorspace: Option<Colorspace>,
+    pub intent: ProfileIntent,
 }
 
 #[derive(Debug, Default, Copy, Clone)] // bools default to false
