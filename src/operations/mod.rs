@@ -69,6 +69,8 @@ mod smart_crop;
 pub use smart_crop::SmartCropConfig;
 mod mask;
 pub use mask::{MaskShapeConfig, RoundCornersConfig};
+mod lut;
+pub use lut::LutConfig;
 
 use crate::{
     arg_parsers::{
@@ -143,6 +145,7 @@ pub enum Operation {
     SmartCrop(SmartCropConfig),
     RoundCorners(RoundCornersConfig),
     MaskShape(MaskShapeConfig),
+    Lut(LutConfig),
 }
 
 impl Operation {
@@ -216,6 +219,7 @@ impl Operation {
             Operation::SmartCrop(config) => smart_crop::smart_crop(image, config),
             Operation::RoundCorners(config) => mask::round_corners(image, config),
             Operation::MaskShape(config) => mask::mask_shape(image, config),
+            Operation::Lut(config) => lut::apply_lut(image, config),
         }
     }
 
@@ -311,6 +315,7 @@ impl Operation {
             }
             RoundCorners(_) => (),
             MaskShape(_) => (),
+            Lut(_) => (),
         }
     }
 }

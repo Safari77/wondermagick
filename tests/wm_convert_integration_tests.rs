@@ -1120,3 +1120,83 @@ fn test_smart_crop_and_vector_masks_cli() {
     let ms_out = String::from_utf8_lossy(&list_ms.stdout);
     assert!(ms_out.contains("circle") && ms_out.contains("squircle") && ms_out.contains("heart"));
 }
+
+#[test]
+fn test_cube_lut_1d_and_3d_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. 3D .cube LUT swapping R and B channels
+    let cube_3d_path = dir.path().join("swap_rb.cube");
+    std::fs::write(
+        &cube_3d_path,
+        "\
+# Swap red and blue
+TITLE \"SwapRB\"
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 1.0 1.0 1.0
+LUT_3D_SIZE 2
+0.0 0.0 0.0
+0.0 0.0 1.0
+0.0 1.0 0.0
+0.0 1.0 1.0
+1.0 0.0 0.0
+1.0 0.0 1.0
+1.0 1.0 0.0
+1.0 1.0 1.0
+",
+    )
+    .expect("write swap_rb.cube");
+
+    let out_3d = dir.path().join("swapped.png");
+    let res = Command::new(binary)
+        .args([
+            "canvas:size:8x8,solid,#ff4010",
+            "-lut",
+            cube_3d_path.to_str().unwrap(),
+            out_3d.to_str().unwrap(),
+        ])
+        .output()
+        .expect("3D LUT CLI failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let img = image::open(&out_3d).expect("open swapped.png").to_rgb8();
+    let px = img.get_pixel(0, 0);
+    assert_eq!(px.0, [0x10, 0x40, 0xff], "R and B should be swapped by 3D LUT");
+
+    // 2. Partial strength + trilinear interpolation
+    let out_mix = dir.path().join("mixed.png");
+    let lut_arg = format!("{},strength=50%,interp=trilinear", cube_3d_path.to_str().unwrap());
+    let res_mix = Command::new(binary)
+        .args(["canvas:size:8x8,solid,#ff0000", "-lut", &lut_arg, out_mix.to_str().unwrap()])
+        .output()
+        .expect("3D LUT mix CLI failed");
+    assert!(res_mix.status.success(), "stderr: {}", String::from_utf8_lossy(&res_mix.stderr));
+    let mixed = image::open(&out_mix).expect("open mixed.png").to_rgb8();
+    let mpx = mixed.get_pixel(0, 0);
+    assert!(mpx[0].abs_diff(128) <= 1 && mpx[1] == 0 && mpx[2].abs_diff(128) <= 1);
+
+    // 3. 1D .cube LUT (invert)
+    let cube_1d_path = dir.path().join("invert_1d.cube");
+    std::fs::write(&cube_1d_path, "LUT_1D_SIZE 2\n1.0 1.0 1.0\n0.0 0.0 0.0\n")
+        .expect("write invert_1d.cube");
+    let out_1d = dir.path().join("inv1d.png");
+    let res_1d = Command::new(binary)
+        .args([
+            "canvas:size:4x4,solid,#204080",
+            "-lut",
+            cube_1d_path.to_str().unwrap(),
+            out_1d.to_str().unwrap(),
+        ])
+        .output()
+        .expect("1D LUT CLI failed");
+    assert!(res_1d.status.success(), "stderr: {}", String::from_utf8_lossy(&res_1d.stderr));
+    let inv = image::open(&out_1d).expect("open inv1d.png").to_rgb8();
+    assert_eq!(inv.get_pixel(0, 0).0, [255 - 0x20, 255 - 0x40, 255 - 0x80]);
+
+    // 4. -list lut
+    let list_lut = Command::new(binary).args(["-list", "lut"]).output().unwrap();
+    assert!(list_lut.status.success());
+    let lut_out = String::from_utf8_lossy(&list_lut.stdout);
+    assert!(lut_out.contains("tetrahedral") && lut_out.contains("trilinear"));
+}

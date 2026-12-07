@@ -24,7 +24,7 @@ use crate::{
         AlphaConfig, AlphaMethod, AppendConfig, AppendDirection, Bm3dConfig, Bm3dDebConfig,
         BorderConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod,
         CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig,
-        ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, MaskShapeConfig,
+        ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, LutConfig, MaskShapeConfig,
         ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
         NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig, ProfileConfig,
         ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
@@ -795,6 +795,14 @@ impl ExecutionPlan {
                     .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for mask-shape"))?;
                 let config = MaskShapeConfig::parse_arg(s)?;
                 self.add_operation(Operation::MaskShape(config));
+            }
+            Arg::Lut => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for lut"))?;
+                let config = LutConfig::parse_arg(s)?;
+                self.add_operation(Operation::Lut(config));
             }
         };
 

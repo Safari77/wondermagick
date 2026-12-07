@@ -204,9 +204,14 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
                 println!("{s}");
             }
         }
+        Some("lut") => {
+            println!("Adobe .cube 1D/3D LUT interpolation modes:");
+            println!("  tetrahedral (default)");
+            println!("  trilinear");
+        }
         _ => {
             println!(
-                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape"
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut"
             );
         }
     }

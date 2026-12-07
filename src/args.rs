@@ -153,6 +153,7 @@ pub enum Arg {
     SmartCrop,
     RoundCorners,
     MaskShape,
+    Lut,
 }
 
 impl Arg {
@@ -259,6 +260,7 @@ impl Arg {
             Arg::SmartCrop => true,
             Arg::RoundCorners => true,
             Arg::MaskShape => true,
+            Arg::Lut => true,
         }
     }
 
@@ -488,6 +490,9 @@ impl Arg {
             }
             Arg::MaskShape => {
                 "apply anti-aliased vector shape alpha mask (circle|ellipse|squircle[:n]|rounded:<r>|diamond|triangle|hexagon|octagon|polygon:<n>|star[:n]|heart[,rotate=deg][,inset=px|%][,feather=sigma][,invert])"
+            }
+            Arg::Lut => {
+                "apply an Adobe .cube 1D or 3D color LUT (path.cube[,strength=0..1|0..100%][,interp=tetrahedral|trilinear])"
             }
         }
     }
