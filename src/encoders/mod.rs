@@ -5,6 +5,7 @@ pub mod common;
 pub mod gif;
 #[cfg(feature = "jpeg")]
 pub mod jpeg;
+pub mod pdf;
 #[cfg(feature = "png")]
 pub mod png;
 #[cfg(feature = "tiff")]

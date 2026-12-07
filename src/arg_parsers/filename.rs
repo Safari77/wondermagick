@@ -51,19 +51,22 @@ pub enum FileFormat {
     Apng,
     /// JPEG 2000 input format (`jp2:`, `j2k:`, `j2c:`, `jpf:`).
     Jpeg2000,
+    /// Portable Document Format multi-page output (`pdf:out.pdf` or `out.pdf`).
+    Pdf,
     /// Encoding operation is present but is a no-op. On the CLI this is "null:" passed as filename.
     IgnoreFile,
 }
 
 impl FileFormat {
     /// Creates a format from the explicit specifier that precedes the filename,
-    /// e.g. `png:my-file`, `apng:anim.png`, `jp2:scan.jp2`, or `null:`
+    /// e.g. `png:my-file`, `apng:anim.png`, `jp2:scan.jp2`, `pdf:doc.pdf`, or `null:`
     pub fn from_prefix(prefix: &str) -> Option<Self> {
         let lowercase_prefix = prefix.to_ascii_lowercase();
         let format = match lowercase_prefix.as_str() {
             "null" => Self::IgnoreFile,
             "apng" => Self::Apng,
             "jp2" | "j2k" | "j2c" | "jpf" | "jpx" => Self::Jpeg2000,
+            "pdf" => Self::Pdf,
             _ => Self::Format(ImageFormat::from_extension(lowercase_prefix)?),
         };
         Some(format)

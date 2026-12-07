@@ -154,6 +154,7 @@ pub enum Arg {
     RoundCorners,
     MaskShape,
     Lut,
+    Perspective,
 }
 
 impl Arg {
@@ -261,6 +262,7 @@ impl Arg {
             Arg::RoundCorners => true,
             Arg::MaskShape => true,
             Arg::Lut => true,
+            Arg::Perspective => true,
         }
     }
 
@@ -493,6 +495,9 @@ impl Arg {
             }
             Arg::Lut => {
                 "apply an Adobe .cube 1D or 3D color LUT (path.cube[,strength=0..1|0..100%][,interp=tetrahedral|trilinear])"
+            }
+            Arg::Perspective => {
+                "perspective dewarp / projective homography (auto[,margin=px] | 8 quad coords TL,TR,BR,BL | 16 src->dst coords[,size=WxH][,interp=bicubic|bilinear|nearest])"
             }
         }
     }

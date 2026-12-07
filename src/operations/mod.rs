@@ -71,6 +71,8 @@ mod mask;
 pub use mask::{MaskShapeConfig, RoundCornersConfig};
 mod lut;
 pub use lut::LutConfig;
+mod perspective;
+pub use perspective::PerspectiveConfig;
 
 use crate::{
     arg_parsers::{
@@ -146,6 +148,7 @@ pub enum Operation {
     RoundCorners(RoundCornersConfig),
     MaskShape(MaskShapeConfig),
     Lut(LutConfig),
+    Perspective(PerspectiveConfig),
 }
 
 impl Operation {
@@ -220,6 +223,7 @@ impl Operation {
             Operation::RoundCorners(config) => mask::round_corners(image, config),
             Operation::MaskShape(config) => mask::mask_shape(image, config),
             Operation::Lut(config) => lut::apply_lut(image, config),
+            Operation::Perspective(config) => perspective::perspective(image, config),
         }
     }
 
@@ -316,6 +320,9 @@ impl Operation {
             RoundCorners(_) => (),
             MaskShape(_) => (),
             Lut(_) => (),
+            Perspective(cfg) => {
+                cfg.background = mods.background.unwrap_or(crate::arg_parsers::Color::WHITE);
+            }
         }
     }
 }

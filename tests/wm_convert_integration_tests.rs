@@ -1200,3 +1200,109 @@ LUT_3D_SIZE 2
     let lut_out = String::from_utf8_lossy(&list_lut.stdout);
     assert!(lut_out.contains("tetrahedral") && lut_out.contains("trilinear"));
 }
+
+#[test]
+fn test_document_pipeline_perspective_and_multipage_pdf_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Create a synthetic portrait photographed page: bright trapezoid with dark text lines on dark desk
+    let page_path = dir.path().join("scan_page.png");
+    let mut scan = image::RgbImage::from_pixel(120, 150, image::Rgb([20, 20, 20]));
+    for y in 20..130 {
+        let t = f64::from(y - 20) / 110.0;
+        let x_l = (28.0 - 8.0 * t).round() as u32;
+        let x_r = (92.0 + 8.0 * t).round() as u32;
+        for x in x_l..=x_r {
+            scan.put_pixel(x, y, image::Rgb([242, 242, 242]));
+        }
+    }
+    for row in [35u32, 55, 75, 95, 115] {
+        for x in 40..80 {
+            scan.put_pixel(x, row, image::Rgb([15, 15, 15]));
+            scan.put_pixel(x, row + 1, image::Rgb([15, 15, 15]));
+        }
+    }
+    scan.save(&page_path).expect("save scan_page.png");
+
+    // 1. Explicit 4-corner quad rectification
+    let rect_out = dir.path().join("rectified.png");
+    let res = Command::new(binary)
+        .args([
+            page_path.to_str().unwrap(),
+            "-perspective",
+            "28,20,92,20,100,130,20,130,size=64x100",
+            rect_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("perspective quad CLI failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let rect_img = image::open(&rect_out).expect("open rectified.png");
+    assert_eq!(rect_img.width(), 64);
+    assert_eq!(rect_img.height(), 100);
+
+    // 2. Full end-to-end 2-page scanned document pipeline -> multi-page A4 PDF with 1-bit RLE
+    let pdf_out = dir.path().join("document.pdf");
+    let res_pdf = Command::new(binary)
+        .args([
+            page_path.to_str().unwrap(),
+            page_path.to_str().unwrap(),
+            "-perspective",
+            "auto",
+            "-wolf-jolion",
+            "default",
+            "-density",
+            "300",
+            "-define",
+            "pdf:page-size=a4",
+            "-define",
+            "pdf:margin=18",
+            "-define",
+            "pdf:title=Scanned Contract",
+            pdf_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("multi-page PDF CLI failed");
+    assert!(res_pdf.status.success(), "stderr: {}", String::from_utf8_lossy(&res_pdf.stderr));
+
+    let pdf_bytes = std::fs::read(&pdf_out).expect("read document.pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
+    assert!(pdf_text.contains("/Count 2"));
+    assert!(pdf_text.contains("/Title (Scanned Contract)"));
+    assert!(pdf_text.contains("/MediaBox [0 0 595.280 841.890]"));
+    assert!(pdf_text.contains("/BitsPerComponent 1 /Filter /RunLengthDecode"));
+    assert!(pdf_text.trim_end().ends_with("%%EOF"));
+
+    // 3. Single-page color PDF using explicit pdf: prefix and JPEG compression
+    let color_pdf = dir.path().join("photo.bin");
+    let color_target = format!("pdf:{}", color_pdf.to_str().unwrap());
+    let res_color = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-quality",
+            "80",
+            "-define",
+            "pdf:compression=jpeg",
+            &color_target,
+        ])
+        .output()
+        .expect("color PDF CLI failed");
+    assert!(res_color.status.success(), "stderr: {}", String::from_utf8_lossy(&res_color.stderr));
+    let color_bytes = std::fs::read(&color_pdf).expect("read color pdf");
+    let color_text = String::from_utf8_lossy(&color_bytes);
+    assert!(color_bytes.starts_with(b"%PDF-1.4\n"));
+    assert!(color_text.contains("/Count 1"));
+    assert!(color_text.contains("/Filter /DCTDecode"));
+
+    // 4. -list format includes PDF and -list pdf reports options
+    let list_fmt = Command::new(binary).args(["-list", "format"]).output().unwrap();
+    assert!(list_fmt.status.success());
+    assert!(String::from_utf8_lossy(&list_fmt.stdout).contains("PDF"));
+
+    let list_pdf = Command::new(binary).args(["-list", "pdf"]).output().unwrap();
+    assert!(list_pdf.status.success());
+    let pdf_help = String::from_utf8_lossy(&list_pdf.stdout);
+    assert!(pdf_help.contains("pdf:page-size") && pdf_help.contains("pdf:compression"));
+}

@@ -46,6 +46,7 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("     JPEG  rw-   Joint Photographic Experts Group JFIF");
             #[cfg(feature = "jpeg2000")]
             println!("      JP2  r--   JPEG-2000 Code Stream / JP2");
+            println!("      PDF  -w+   Portable Document Format (multi-page raster export)");
             #[cfg(feature = "png")]
             println!("      PNG  rw-   Portable Network Graphics");
             #[cfg(feature = "pnm")]
@@ -209,9 +210,18 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("  tetrahedral (default)");
             println!("  trilinear");
         }
+        Some("pdf") => {
+            println!("PDF export -define options:");
+            println!("  pdf:page-size    fit (default), a3, a4, a5, letter, legal");
+            println!("  pdf:orientation  auto (default), portrait, landscape");
+            println!("  pdf:margin       page margin in PDF points (default: 0)");
+            println!("  pdf:compression  auto (default), jpeg, rle, raw");
+            println!("  pdf:title        PDF document title");
+            println!("  pdf:author       PDF document author");
+        }
         _ => {
             println!(
-                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut"
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf"
             );
         }
     }

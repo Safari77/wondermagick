@@ -18,16 +18,25 @@ use crate::{
     wm_err, wm_try,
 };
 
+fn is_pdf_output(location: &Location, explicit: Option<FileFormat>) -> bool {
+    matches!(explicit, Some(FileFormat::Pdf))
+        || (explicit.is_none()
+            && matches!(location, Location::Path(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))))
+}
+
 /// Returns `true` when the resolved output format can store multiple frames/pages in a single file
-/// (GIF, WebP, TIFF, or APNG).
+/// (GIF, WebP, TIFF, APNG, or PDF).
 pub fn supports_multi_frame_output(
     first_image: &Image,
     location: &Location,
     explicit: Option<FileFormat>,
 ) -> bool {
+    if is_pdf_output(location, explicit) {
+        return true;
+    }
     match explicit {
         Some(FileFormat::IgnoreFile) | Some(FileFormat::Jpeg2000) => false,
-        Some(FileFormat::Apng) => true,
+        Some(FileFormat::Apng) | Some(FileFormat::Pdf) => true,
         Some(FileFormat::Format(fmt)) => {
             matches!(fmt, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Tiff)
         }
@@ -58,6 +67,12 @@ pub fn encode_sequence(
     }
     if matches!(format, Some(FileFormat::IgnoreFile)) {
         return Ok(());
+    }
+    if is_pdf_output(location, format) {
+        let (file, temp_path) = open_output_tempfile(location)?;
+        let mut writer = BufWriter::new(file);
+        encoders::pdf::encode_sequence(images, &mut writer, modifiers)?;
+        return finalize_output_tempfile(writer, temp_path, location);
     }
     if images.len() == 1 {
         return encode(&mut images[0], location, format, modifiers);
@@ -144,10 +159,18 @@ pub fn encode(
     format: Option<FileFormat>,
     modifiers: &Modifiers,
 ) -> Result<(), MagickError> {
+    if is_pdf_output(location, format) {
+        let (file, temp_path) = open_output_tempfile(location)?;
+        let mut writer = BufWriter::new(file);
+        encoders::pdf::encode(image, &mut writer, modifiers)?;
+        return finalize_output_tempfile(writer, temp_path, location);
+    }
+
     let format = match format {
         // no-op, return immediately
         Some(FileFormat::IgnoreFile) => return Ok(()),
         Some(FileFormat::Apng) => Some(ImageFormat::Png),
+        Some(FileFormat::Pdf) => unreachable!("handled above"),
         Some(FileFormat::Jpeg2000) => {
             return Err(wm_err!("JPEG 2000 encoding is not supported (decoding only)"));
         }

@@ -26,8 +26,8 @@ use crate::{
         CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig,
         ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, LutConfig, MaskShapeConfig,
         ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
-        NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig, ProfileConfig,
-        ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
+        NormalizeBackgroundConfig, OpaqueConfig, Operation, PerspectiveConfig, PhansalkarConfig,
+        ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
         RoundCornersConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SmartCropConfig,
         SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TonemapConfig,
         TransparentConfig, TrimConfig, WatermarkConfig, WolfJolionConfig, parse_delay_ms,
@@ -803,6 +803,15 @@ impl ExecutionPlan {
                     .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for lut"))?;
                 let config = LutConfig::parse_arg(s)?;
                 self.add_operation(Operation::Lut(config));
+            }
+            Arg::Perspective => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for perspective"))?;
+                let mut config = PerspectiveConfig::parse_arg(s)?;
+                config.background = self.modifiers.background.unwrap_or(Color::WHITE);
+                self.add_operation(Operation::Perspective(config));
             }
         };
 

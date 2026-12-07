@@ -42,6 +42,11 @@ pub fn decode_all(
             #[cfg(not(feature = "jpeg2000"))]
             return Err(wm_err!("JPEG 2000 support is disabled at compile time"));
         }
+        Some(FileFormat::Pdf) => {
+            return Err(wm_err!(
+                "PDF input decoding is not supported (multi-page PDF export only)"
+            ));
+        }
         Some(FileFormat::Format(fmt)) => Some(fmt),
         None => None,
     };
