@@ -181,9 +181,32 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("  time       (WM_LIMIT_TIME)      max wall-clock duration, e.g. 10s");
             println!("  thread     (WM_LIMIT_THREADS)   max Rayon worker threads, e.g. 4");
         }
+        Some("smart-crop" | "smartcrop") => {
+            for m in ["attention", "saliency", "entropy", "edge", "wolf-jolion"] {
+                println!("{m}");
+            }
+        }
+        Some("mask" | "mask-shape" | "shape") => {
+            for s in [
+                "circle",
+                "ellipse",
+                "squircle",
+                "rounded:<radius>",
+                "diamond",
+                "triangle",
+                "pentagon",
+                "hexagon",
+                "octagon",
+                "polygon:<sides>",
+                "star:<points>",
+                "heart",
+            ] {
+                println!("{s}");
+            }
+        }
         _ => {
             println!(
-                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource"
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape"
             );
         }
     }

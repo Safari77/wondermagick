@@ -65,6 +65,10 @@ mod stitch;
 pub use stitch::{AppendConfig, AppendDirection, MontageConfig};
 mod stack;
 pub use stack::StackOperation;
+mod smart_crop;
+pub use smart_crop::SmartCropConfig;
+mod mask;
+pub use mask::{MaskShapeConfig, RoundCornersConfig};
 
 use crate::{
     arg_parsers::{
@@ -136,6 +140,9 @@ pub enum Operation {
     Transparent(TransparentConfig),
     Opaque(OpaqueConfig),
     SetDelay(u32),
+    SmartCrop(SmartCropConfig),
+    RoundCorners(RoundCornersConfig),
+    MaskShape(MaskShapeConfig),
 }
 
 impl Operation {
@@ -206,6 +213,9 @@ impl Operation {
                 image.animation.delay_ms = *ms;
                 Ok(())
             }
+            Operation::SmartCrop(config) => smart_crop::smart_crop(image, config),
+            Operation::RoundCorners(config) => mask::round_corners(image, config),
+            Operation::MaskShape(config) => mask::mask_shape(image, config),
         }
     }
 
@@ -296,6 +306,11 @@ impl Operation {
                 cfg.fuzz = mods.fuzz;
             }
             SetDelay(_) => (),
+            SmartCrop(cfg) => {
+                cfg.filter = mods.filter;
+            }
+            RoundCorners(_) => (),
+            MaskShape(_) => (),
         }
     }
 }

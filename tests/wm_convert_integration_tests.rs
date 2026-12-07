@@ -1027,3 +1027,96 @@ fn test_server_side_security_limits_cli() {
     let out = String::from_utf8_lossy(&list.stdout);
     assert!(out.contains("memory") && out.contains("file-size") && out.contains("frames"));
 }
+
+#[test]
+fn test_smart_crop_and_vector_masks_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Create a synthetic 120x60 document-like PNG: gradient background + dark ink block on far left
+    let doc_path = dir.path().join("doc.png");
+    let mut doc = image::RgbImage::new(120, 60);
+    for y in 0..60 {
+        for x in 0..120 {
+            let bg = (235.0 - (f64::from(x) / 120.0) * 70.0).round() as u8;
+            doc.put_pixel(x, y, image::Rgb([bg, bg, bg]));
+        }
+    }
+    for row in [16u32, 26, 36, 46] {
+        for dy in 0..3 {
+            for x in 8..38 {
+                if (x / 3) % 2 == 0 {
+                    doc.put_pixel(x, row + dy, image::Rgb([20, 20, 20]));
+                }
+            }
+        }
+    }
+    doc.save(&doc_path).expect("save doc.png");
+
+    // 1. -smart-crop with wolf-jolion mode captures the off-center text block
+    let wj_out = dir.path().join("smart_wj.png");
+    let status = Command::new(binary)
+        .args([
+            doc_path.to_str().unwrap(),
+            "-smart-crop",
+            "48x60,mode=wolf-jolion,window=15,k=0.5",
+            wj_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("smart-crop wolf-jolion failed");
+    assert!(status.status.success(), "stderr: {}", String::from_utf8_lossy(&status.stderr));
+    let wj_img = image::open(&wj_out).expect("open smart_wj.png").to_luma8();
+    assert_eq!(wj_img.dimensions(), (48, 60));
+    let dark_px = wj_img.as_raw().iter().filter(|&&v| v < 60).count();
+    assert!(dark_px >= 80, "expected Wolf-Jolion smart crop to retain text ink, got {dark_px}");
+
+    // 2. Classic avatar pipeline: -smart-crop 48x48^,mode=attention + -mask-shape circle
+    let avatar_out = dir.path().join("avatar.png");
+    let status = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-smart-crop",
+            "48x48^,mode=attention",
+            "-mask-shape",
+            "circle",
+            avatar_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("avatar pipeline failed");
+    assert!(status.status.success(), "stderr: {}", String::from_utf8_lossy(&status.stderr));
+    let avatar = image::open(&avatar_out).expect("open avatar.png").to_rgba8();
+    assert_eq!(avatar.dimensions(), (48, 48));
+    assert_eq!(avatar.get_pixel(0, 0)[3], 0, "circle mask corner should be transparent");
+    assert_eq!(avatar.get_pixel(24, 24)[3], 255, "circle mask center should be opaque");
+
+    // 3. -round-corners with per-corner radii + squircle smoothing
+    let card_out = dir.path().join("card.png");
+    let status = Command::new(binary)
+        .args([
+            "canvas:size:64x48,solid,#2266cc",
+            "-round-corners",
+            "16,16,0,0,squircle",
+            card_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("round-corners failed");
+    assert!(status.status.success(), "stderr: {}", String::from_utf8_lossy(&status.stderr));
+    let card = image::open(&card_out).expect("open card.png").to_rgba8();
+    assert_eq!(card.dimensions(), (64, 48));
+    assert_eq!(card.get_pixel(0, 0)[3], 0, "top-left corner should be rounded/transparent");
+    assert_eq!(card.get_pixel(63, 0)[3], 0, "top-right corner should be rounded/transparent");
+    assert_eq!(card.get_pixel(0, 47)[3], 255, "bottom-left corner (r=0) should stay opaque");
+    assert_eq!(card.get_pixel(63, 47)[3], 255, "bottom-right corner (r=0) should stay opaque");
+
+    // 4. -list smart-crop and -list mask-shape
+    let list_sc = Command::new(binary).args(["-list", "smart-crop"]).output().unwrap();
+    assert!(list_sc.status.success());
+    let sc_out = String::from_utf8_lossy(&list_sc.stdout);
+    assert!(sc_out.contains("attention") && sc_out.contains("wolf-jolion"));
+
+    let list_ms = Command::new(binary).args(["-list", "mask-shape"]).output().unwrap();
+    assert!(list_ms.status.success());
+    let ms_out = String::from_utf8_lossy(&list_ms.stdout);
+    assert!(ms_out.contains("circle") && ms_out.contains("squircle") && ms_out.contains("heart"));
+}

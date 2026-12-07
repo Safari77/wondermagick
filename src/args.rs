@@ -150,6 +150,9 @@ pub enum Arg {
     Duplicate,
     Insert,
     Limit,
+    SmartCrop,
+    RoundCorners,
+    MaskShape,
 }
 
 impl Arg {
@@ -253,6 +256,9 @@ impl Arg {
             Arg::Duplicate => true,
             Arg::Insert => matches!(sign, ArgSign::Minus),
             Arg::Limit => true,
+            Arg::SmartCrop => true,
+            Arg::RoundCorners => true,
+            Arg::MaskShape => true,
         }
     }
 
@@ -473,6 +479,15 @@ impl Arg {
             }
             Arg::Limit => {
                 "set resource security limit (-limit <memory|width|height|area|file-size|frames|time|thread> <value>, or <type>=<value>)"
+            }
+            Arg::SmartCrop => {
+                "saliency-aware crop (WxH[^]|W%xH%|W:H[,mode=attention|entropy|edge|wolf-jolion][,fit=crop|cover][,window=15][,k=0.5][,bias=0.15])"
+            }
+            Arg::RoundCorners => {
+                "apply anti-aliased rounded corners mask (radius|tl,tr,br,bl[%][,squircle|smooth=0..1][,inset=px|%][,feather=sigma][,invert])"
+            }
+            Arg::MaskShape => {
+                "apply anti-aliased vector shape alpha mask (circle|ellipse|squircle[:n]|rounded:<r>|diamond|triangle|hexagon|octagon|polygon:<n>|star[:n]|heart[,rotate=deg][,inset=px|%][,feather=sigma][,invert])"
             }
         }
     }

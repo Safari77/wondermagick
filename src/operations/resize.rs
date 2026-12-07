@@ -53,6 +53,16 @@ pub fn thumbnail(
     resize_impl(image, dst_width, dst_height, algorithm)
 }
 
+/// Resizes an image directly to exact `(dst_width, dst_height)` dimensions.
+pub(crate) fn resize_to_exact(
+    image: &mut DynamicImage,
+    dst_width: u32,
+    dst_height: u32,
+    algorithm: Option<Filter>,
+) -> Result<(), MagickError> {
+    resize_impl(image, dst_width, dst_height, algorithm)
+}
+
 fn resize_impl(
     image: &mut DynamicImage,
     dst_width: u32,

@@ -24,10 +24,11 @@ use crate::{
         AlphaConfig, AlphaMethod, AppendConfig, AppendDirection, Bm3dConfig, Bm3dDebConfig,
         BorderConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod,
         CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig,
-        ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, ModulateConfig,
-        MonochromeConfig, MontageConfig, MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig,
-        Operation, PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
-        RewriteOperation, RotateConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig,
+        ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, MaskShapeConfig,
+        ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
+        NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig, ProfileConfig,
+        ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
+        RoundCornersConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SmartCropConfig,
         SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TonemapConfig,
         TransparentConfig, TrimConfig, WatermarkConfig, WolfJolionConfig, parse_delay_ms,
         parse_loop_count,
@@ -769,6 +770,31 @@ impl ExecutionPlan {
                 .add_operation(Operation::Unsharpen(UnsharpenGeometry::try_from(value.unwrap())?)),
             Arg::Write => {
                 self.add_output(value.unwrap(), ctx)?;
+            }
+            Arg::SmartCrop => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for smart-crop"))?;
+                let mut config = SmartCropConfig::parse_arg(s)?;
+                config.filter = self.modifiers.filter;
+                self.add_operation(Operation::SmartCrop(config));
+            }
+            Arg::RoundCorners => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for round-corners"))?;
+                let config = RoundCornersConfig::parse_arg(s)?;
+                self.add_operation(Operation::RoundCorners(config));
+            }
+            Arg::MaskShape => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for mask-shape"))?;
+                let config = MaskShapeConfig::parse_arg(s)?;
+                self.add_operation(Operation::MaskShape(config));
             }
         };
 
