@@ -116,6 +116,17 @@ pub enum Arg {
     Transpose,
     Transverse,
     Deskew,
+    Bordercolor,
+    Fill,
+    Fuzz,
+    Extent,
+    Border,
+    Shave,
+    Splice,
+    Trim,
+    Alpha,
+    Transparent,
+    Opaque,
 }
 
 impl Arg {
@@ -185,6 +196,17 @@ impl Arg {
             Arg::Transpose => false,
             Arg::Transverse => false,
             Arg::Deskew => true,
+            Arg::Bordercolor => true,
+            Arg::Fill => true,
+            Arg::Fuzz => true,
+            Arg::Extent => true,
+            Arg::Border => true,
+            Arg::Shave => true,
+            Arg::Splice => true,
+            Arg::Trim => false,
+            Arg::Alpha => true,
+            Arg::Transparent => true,
+            Arg::Opaque => true,
         }
     }
 
@@ -323,6 +345,33 @@ impl Arg {
             Arg::Transverse => "flop image horizontally and rotate 90 degrees clockwise",
             Arg::Deskew => {
                 "straighten a skewed scanned document ('default' or threshold[%][,max_angle])"
+            }
+            Arg::Bordercolor => {
+                "border color for -border (default #dfdfdf; named color, #RRGGBB[AA], or rgb()/rgba())"
+            }
+            Arg::Fill => {
+                "fill color for -opaque replacement (default black; named color, #RRGGBB[AA], or rgb()/rgba())"
+            }
+            Arg::Fuzz => {
+                "colors within this distance are considered equal for -trim, -transparent, -opaque (e.g. 5% or 0.05)"
+            }
+            Arg::Extent => {
+                "set image canvas size using -gravity and -background (format: W[xH][+X+Y][%])"
+            }
+            Arg::Border => "surround image with a border of -bordercolor (format: W[xH][%])",
+            Arg::Shave => "shave pixels from the image edges (format: W[xH][%])",
+            Arg::Splice => {
+                "splice a -background colored band into the image at -gravity (format: WxH[+X+Y])"
+            }
+            Arg::Trim => "automatically trim image edges matching corner color within -fuzz",
+            Arg::Alpha => {
+                "control alpha channel (on, off, opaque, transparent, set, remove, background, extract, copy, shape, negate, premultiply, unpremultiply)"
+            }
+            Arg::Transparent => {
+                "make pixels matching color (-transparent) or not matching (+transparent) transparent within -fuzz"
+            }
+            Arg::Opaque => {
+                "replace pixels matching color (-opaque) or not matching (+opaque) with -fill within -fuzz"
             }
         }
     }

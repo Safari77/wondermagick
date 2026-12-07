@@ -55,6 +55,10 @@ mod rotate;
 pub use rotate::{DeskewConfig, RotateConfig};
 mod composite;
 pub use composite::{ComposeMethod, CompositeConfig, DissolveConfig, WatermarkConfig};
+mod frame;
+pub use frame::{BorderConfig, ExtentConfig, ShaveConfig, SpliceConfig, TrimConfig};
+mod alpha;
+pub use alpha::{AlphaConfig, AlphaMethod, OpaqueConfig, TransparentConfig};
 
 use crate::{
     arg_parsers::{
@@ -117,6 +121,14 @@ pub enum Operation {
     Transpose,
     Transverse,
     Deskew(DeskewConfig),
+    Extent(ExtentConfig),
+    Border(BorderConfig),
+    Shave(ShaveConfig),
+    Splice(SpliceConfig),
+    Trim(TrimConfig),
+    Alpha(AlphaConfig),
+    Transparent(TransparentConfig),
+    Opaque(OpaqueConfig),
 }
 
 impl Operation {
@@ -175,6 +187,14 @@ impl Operation {
             Operation::Transpose => rotate::transpose(image),
             Operation::Transverse => rotate::transverse(image),
             Operation::Deskew(config) => rotate::deskew(image, config),
+            Operation::Extent(config) => frame::extent(image, config),
+            Operation::Border(config) => frame::border(image, config),
+            Operation::Shave(config) => frame::shave(image, config),
+            Operation::Splice(config) => frame::splice(image, config),
+            Operation::Trim(config) => frame::trim(image, config),
+            Operation::Alpha(config) => alpha::alpha(image, config),
+            Operation::Transparent(config) => alpha::transparent(image, config),
+            Operation::Opaque(config) => alpha::opaque(image, config),
         }
     }
 
@@ -238,6 +258,31 @@ impl Operation {
             Transverse => (),
             Deskew(cfg) => {
                 cfg.background = mods.background;
+            }
+            Extent(cfg) => {
+                cfg.gravity = mods.gravity;
+                cfg.background = mods.background.unwrap_or_default();
+            }
+            Border(cfg) => {
+                cfg.color = mods.border_color_or_default();
+            }
+            Shave(_) => (),
+            Splice(cfg) => {
+                cfg.gravity = mods.gravity;
+                cfg.background = mods.background.unwrap_or_default();
+            }
+            Trim(cfg) => {
+                cfg.fuzz = mods.fuzz;
+            }
+            Alpha(cfg) => {
+                cfg.background = mods.background.unwrap_or_default();
+            }
+            Transparent(cfg) => {
+                cfg.fuzz = mods.fuzz;
+            }
+            Opaque(cfg) => {
+                cfg.fill = mods.fill_color_or_default();
+                cfg.fuzz = mods.fuzz;
             }
         }
     }

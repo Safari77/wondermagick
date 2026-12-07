@@ -37,6 +37,11 @@ impl Color {
     }
 
     #[inline]
+    pub const fn to_rgba16(self) -> [u16; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
+    #[inline]
     pub fn to_rgba_f32(self) -> [f32; 4] {
         [
             f32::from(self.r) / 65535.0,

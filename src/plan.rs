@@ -4,9 +4,9 @@ use std::{
 };
 
 use crate::arg_parsers::{
-    BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, FileFormat, Geometry,
-    Gravity, GrayscaleMethod, IdentifyFormat, InputFileArg, Location, ResizeGeometry,
-    UnsharpenGeometry, parse_numeric_arg,
+    BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, FileFormat,
+    FuzzDistance, Geometry, Gravity, GrayscaleMethod, IdentifyFormat, InputFileArg, Location,
+    ResizeGeometry, UnsharpenGeometry, parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
 use crate::decode::decode;
@@ -18,13 +18,14 @@ use crate::{
     error::MagickError,
     operations::Axis,
     operations::{
-        Bm3dConfig, Bm3dDebConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig,
-        ComposeMethod, CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig,
-        DissolveConfig, FxConfig, GammaConfig, LevelConfig, ModulateConfig, MonochromeConfig,
-        MorphologyConfig, NormalizeBackgroundConfig, Operation, PhansalkarConfig, ProfileConfig,
+        AlphaConfig, AlphaMethod, Bm3dConfig, Bm3dDebConfig, BorderConfig,
+        BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod, CompositeConfig,
+        ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig, ExtentConfig,
+        FxConfig, GammaConfig, LevelConfig, ModulateConfig, MonochromeConfig, MorphologyConfig,
+        NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig, ProfileConfig,
         ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig, SauvolaConfig,
-        SigmoidalContrastConfig, StripProfileConfig, TextConfig, TonemapConfig, WatermarkConfig,
-        WolfJolionConfig,
+        ShaveConfig, SigmoidalContrastConfig, SpliceConfig, StripProfileConfig, TextConfig,
+        TonemapConfig, TransparentConfig, TrimConfig, WatermarkConfig, WolfJolionConfig,
     },
     wm_try,
 };
@@ -457,6 +458,86 @@ impl ExecutionPlan {
                 let config = DeskewConfig::parse_arg(val_str, self.modifiers.background)?;
                 self.add_operation(Operation::Deskew(config));
             }
+            Arg::Bordercolor => {
+                self.modifiers.border_color = Some(Color::try_from(value.unwrap())?);
+            }
+            Arg::Fill => {
+                self.modifiers.fill = Some(Color::try_from(value.unwrap())?);
+            }
+            Arg::Fuzz => {
+                self.modifiers.fuzz = FuzzDistance::try_from(value.unwrap())?;
+            }
+            Arg::Extent => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("extent: value is not valid UTF-8"))?;
+                let config = ExtentConfig::parse_arg(
+                    val_str,
+                    self.modifiers.gravity,
+                    self.modifiers.background.unwrap_or_default(),
+                )?;
+                self.add_operation(Operation::Extent(config));
+            }
+            Arg::Border => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("border: value is not valid UTF-8"))?;
+                let config =
+                    BorderConfig::parse_arg(val_str, self.modifiers.border_color_or_default())?;
+                self.add_operation(Operation::Border(config));
+            }
+            Arg::Shave => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("shave: value is not valid UTF-8"))?;
+                let config = ShaveConfig::parse_arg(val_str)?;
+                self.add_operation(Operation::Shave(config));
+            }
+            Arg::Splice => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("splice: value is not valid UTF-8"))?;
+                let config = SpliceConfig::parse_arg(
+                    val_str,
+                    self.modifiers.gravity,
+                    self.modifiers.background.unwrap_or_default(),
+                )?;
+                self.add_operation(Operation::Splice(config));
+            }
+            Arg::Trim => {
+                self.add_operation(Operation::Trim(TrimConfig { fuzz: self.modifiers.fuzz }));
+            }
+            Arg::Alpha => {
+                let method = AlphaMethod::try_from(value.unwrap())?;
+                let config = AlphaConfig {
+                    method,
+                    background: self.modifiers.background.unwrap_or_default(),
+                };
+                self.add_operation(Operation::Alpha(config));
+            }
+            Arg::Transparent => {
+                let target = Color::try_from(value.unwrap())?;
+                let config = TransparentConfig {
+                    target,
+                    fuzz: self.modifiers.fuzz,
+                    invert: matches!(signed_arg.sign, ArgSign::Plus),
+                };
+                self.add_operation(Operation::Transparent(config));
+            }
+            Arg::Opaque => {
+                let target = Color::try_from(value.unwrap())?;
+                let config = OpaqueConfig {
+                    target,
+                    fill: self.modifiers.fill_color_or_default(),
+                    fuzz: self.modifiers.fuzz,
+                    invert: matches!(signed_arg.sign, ArgSign::Plus),
+                };
+                self.add_operation(Operation::Opaque(config));
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -716,10 +797,23 @@ pub struct Modifiers {
     pub colorspace: Option<Colorspace>,
     pub intent: ProfileIntent,
     pub background: Option<Color>,
+    pub border_color: Option<Color>,
+    pub fill: Option<Color>,
+    pub fuzz: FuzzDistance,
     pub gravity: Gravity,
     pub geometry: Option<Geometry>,
     pub compose: ComposeMethod,
     pub dissolve: Option<DissolveConfig>,
+}
+
+impl Modifiers {
+    pub fn border_color_or_default(&self) -> Color {
+        self.border_color.unwrap_or(Color::from_rgba8(0xdf, 0xdf, 0xdf, 0xff))
+    }
+
+    pub fn fill_color_or_default(&self) -> Color {
+        self.fill.unwrap_or(Color::BLACK)
+    }
 }
 
 #[derive(Debug, Default, Copy, Clone)] // bools default to false

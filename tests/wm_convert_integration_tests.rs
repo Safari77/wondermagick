@@ -535,3 +535,127 @@ fn test_rotate_transpose_transverse_and_deskew_cli() {
     assert!(deskew.status.success(), "stderr: {}", String::from_utf8_lossy(&deskew.stderr));
     assert!(std::path::Path::new(&deskew_path).exists());
 }
+
+#[test]
+fn test_framing_padding_shave_splice_and_trim_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let padded_path = format!("{}/framed_padded.png", tmp_dir);
+    let trimmed_path = format!("{}/framed_trimmed.png", tmp_dir);
+    for p in [&padded_path, &trimmed_path] {
+        let _ = fs::remove_file(p);
+    }
+
+    // Canonical e-commerce thumbnail framing + border + splice + shave
+    let pad = Command::new(binary)
+        .args([
+            "canvas:size:20x10,solid,#336699",
+            "-gravity",
+            "center",
+            "-background",
+            "white",
+            "-extent",
+            "40x30",
+            "-bordercolor",
+            "white",
+            "-border",
+            "5x5",
+            "-gravity",
+            "south",
+            "-splice",
+            "0x10",
+            "-shave",
+            "2x2",
+            "-identify",
+            &padded_path,
+        ])
+        .output()
+        .expect("framing command failed to execute");
+    assert!(pad.status.success(), "stderr: {}", String::from_utf8_lossy(&pad.stderr));
+    // 40x30 + 5x5 border (50x40) + 0x10 splice (50x50) - 2x2 shave (46x46)
+    let id_out = String::from_utf8_lossy(&pad.stdout);
+    assert!(id_out.contains("46x46"), "expected 46x46 after framing ops, got: {id_out}");
+
+    // Auto-trim back down to the original 20x10 blue rectangle
+    let trim = Command::new(binary)
+        .args([&padded_path, "-fuzz", "2%", "-trim", "-identify", &trimmed_path])
+        .output()
+        .expect("trim command failed to execute");
+    assert!(trim.status.success(), "stderr: {}", String::from_utf8_lossy(&trim.stderr));
+    let trim_out = String::from_utf8_lossy(&trim.stdout);
+    assert!(trim_out.contains("20x10"), "expected 20x10 after -trim, got: {trim_out}");
+}
+
+#[test]
+fn test_alpha_transparent_and_opaque_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let mask_path = format!("{}/alpha_mask.png", tmp_dir);
+    let jpg_path = format!("{}/alpha_removed.jpg", tmp_dir);
+    let opaque_path = format!("{}/opaque_replaced.png", tmp_dir);
+    for p in [&mask_path, &jpg_path, &opaque_path] {
+        let _ = fs::remove_file(p);
+    }
+
+    // Make white border transparent, extract alpha mask
+    let mask = Command::new(binary)
+        .args([
+            "canvas:size:16x16,solid,#ff0000",
+            "-bordercolor",
+            "white",
+            "-border",
+            "4",
+            "-fuzz",
+            "5%",
+            "-transparent",
+            "white",
+            "-alpha",
+            "extract",
+            "-identify",
+            &mask_path,
+        ])
+        .output()
+        .expect("alpha extract failed to execute");
+    assert!(mask.status.success(), "stderr: {}", String::from_utf8_lossy(&mask.stderr));
+    let mask_out = String::from_utf8_lossy(&mask.stdout);
+    assert!(
+        mask_out.contains("Gray"),
+        "expected grayscale mask from -alpha extract, got: {mask_out}"
+    );
+
+    // Remove alpha onto white background and export JPEG
+    let rm = Command::new(binary)
+        .args([
+            "canvas:size:16x16,solid,#ff000080",
+            "-background",
+            "white",
+            "-alpha",
+            "remove",
+            &jpg_path,
+        ])
+        .output()
+        .expect("alpha remove failed to execute");
+    assert!(rm.status.success(), "stderr: {}", String::from_utf8_lossy(&rm.stderr));
+    assert!(std::path::Path::new(&jpg_path).exists());
+
+    // Fuzzy color replacement with -fill + -opaque
+    let op = Command::new(binary)
+        .args([
+            "canvas:size:16x16,solid,#fefefe",
+            "-fuzz",
+            "5%",
+            "-fill",
+            "blue",
+            "-opaque",
+            "white",
+            &opaque_path,
+        ])
+        .output()
+        .expect("opaque replacement failed to execute");
+    assert!(op.status.success(), "stderr: {}", String::from_utf8_lossy(&op.stderr));
+    assert!(std::path::Path::new(&opaque_path).exists());
+}

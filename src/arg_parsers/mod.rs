@@ -17,6 +17,8 @@ mod gravity;
 pub use gravity::*;
 mod filename;
 pub use filename::*;
+mod fuzz;
+pub use fuzz::*;
 mod numbers;
 pub use numbers::*;
 mod identify_format;
