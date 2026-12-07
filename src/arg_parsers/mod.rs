@@ -1,6 +1,8 @@
 //! Parsers for specific command-line argument formats,
 //! e.g. <https://www.imagemagick.org/Magick++/Geometry.html>
 
+mod color;
+pub use color::*;
 mod colorspace;
 pub use colorspace::*;
 mod crop;
@@ -8,9 +10,11 @@ pub use crop::*;
 mod resize;
 pub use resize::*;
 mod geometry;
-use geometry::*;
+pub use geometry::*;
 mod geometry_ext;
 use geometry_ext::*;
+mod gravity;
+pub use gravity::*;
 mod filename;
 pub use filename::*;
 mod numbers;

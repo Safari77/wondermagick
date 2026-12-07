@@ -426,3 +426,112 @@ fn test_icc_profile_conversion_and_strip() {
         "expected -profile srgb to embed PNG iCCP chunk"
     );
 }
+
+#[test]
+fn test_composite_blend_flatten_and_watermark_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let comp_path = format!("{}/composite_out.png", tmp_dir);
+    let flat_path = format!("{}/flatten_out.png", tmp_dir);
+    let wm_path = format!("{}/watermark_out.png", tmp_dir);
+    for p in [&comp_path, &flat_path, &wm_path] {
+        let _ = fs::remove_file(p);
+    }
+
+    // Composite a generated canvas overlay onto sample.png using multiply + gravity + geometry + dissolve
+    let comp = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "canvas:size:20x20,solid,#ff0000",
+            "-gravity",
+            "southeast",
+            "-geometry",
+            "16x16+4+4",
+            "-compose",
+            "multiply",
+            "-dissolve",
+            "50%",
+            "-composite",
+            &comp_path,
+        ])
+        .output()
+        .expect("composite command failed to execute");
+    assert!(comp.status.success(), "stderr: {}", String::from_utf8_lossy(&comp.stderr));
+    assert!(std::path::Path::new(&comp_path).exists());
+
+    // Flatten two canvases over a white background
+    let flat = Command::new(binary)
+        .args([
+            "canvas:size:32x32,solid,#0000ff80",
+            "canvas:size:16x16,solid,#00ff00ff",
+            "-background",
+            "white",
+            "-flatten",
+            &flat_path,
+        ])
+        .output()
+        .expect("flatten command failed to execute");
+    assert!(flat.status.success(), "stderr: {}", String::from_utf8_lossy(&flat.stderr));
+    assert!(std::path::Path::new(&flat_path).exists());
+
+    // Tiled angled watermark
+    let wm = Command::new(binary)
+        .args([
+            "canvas:size:96x96,solid,#222222",
+            "canvas:size:24x12,solid,#ffffff",
+            "-watermark",
+            "35%,scale=25%,angle=-25,tile,spacing=16",
+            &wm_path,
+        ])
+        .output()
+        .expect("watermark command failed to execute");
+    assert!(wm.status.success(), "stderr: {}", String::from_utf8_lossy(&wm.stderr));
+    assert!(std::path::Path::new(&wm_path).exists());
+}
+
+#[test]
+fn test_rotate_transpose_transverse_and_deskew_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let rot_path = format!("{}/rotated_out.png", tmp_dir);
+    let deskew_path = format!("{}/deskewed_out.png", tmp_dir);
+    for p in [&rot_path, &deskew_path] {
+        let _ = fs::remove_file(p);
+    }
+
+    let rot = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-background",
+            "transparent",
+            "-rotate",
+            "30",
+            "-transpose",
+            "-transverse",
+            &rot_path,
+        ])
+        .output()
+        .expect("rotate command failed to execute");
+    assert!(rot.status.success(), "stderr: {}", String::from_utf8_lossy(&rot.stderr));
+    assert!(std::path::Path::new(&rot_path).exists());
+
+    let deskew = Command::new(binary)
+        .args([
+            "./tests/sample.png",
+            "-background",
+            "white",
+            "-rotate",
+            "5",
+            "-deskew",
+            "40%",
+            &deskew_path,
+        ])
+        .output()
+        .expect("deskew command failed to execute");
+    assert!(deskew.status.success(), "stderr: {}", String::from_utf8_lossy(&deskew.stderr));
+    assert!(std::path::Path::new(&deskew_path).exists());
+}

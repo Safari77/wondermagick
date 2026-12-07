@@ -3,6 +3,9 @@
 use std::f64::consts::{FRAC_PI_4, PI};
 
 use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgb32FImage, Rgba, Rgba32FImage};
+use oklab::{
+    Oklab, Rgb as OkRgb, oklab_to_srgb, oklab_to_srgb_f32, srgb_f32_to_oklab, srgb_to_oklab,
+};
 use rayon::prelude::*;
 
 use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image, wm_err};
@@ -706,52 +709,6 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 }
 
 #[inline]
-fn srgb_to_linear_f64(c: f64) -> f64 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-#[inline]
-fn linear_to_srgb_f64(c: f64) -> f64 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
-}
-
-#[inline]
-fn srgb_to_oklab(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
-    let rl = srgb_to_linear_f64(r);
-    let gl = srgb_to_linear_f64(g);
-    let bl = srgb_to_linear_f64(b);
-
-    let l = (0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl).cbrt();
-    let m = (0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl).cbrt();
-    let s = (0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl).cbrt();
-
-    (
-        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-    )
-}
-
-#[inline]
-fn oklab_to_srgb(l: f64, a: f64, b: f64) -> (f64, f64, f64) {
-    let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
-    let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
-    let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
-
-    let l3 = l_ * l_ * l_;
-    let m3 = m_ * m_ * m_;
-    let s3 = s_ * s_ * s_;
-
-    let rl = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
-    let gl = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
-    let bl = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
-
-    (linear_to_srgb_f64(rl), linear_to_srgb_f64(gl), linear_to_srgb_f64(bl))
-}
-
-#[inline]
 fn modulate_rgb(r: f64, g: f64, b: f64, config: &ModulateConfig) -> (f64, f64, f64) {
     let b_scale = config.brightness / 100.0;
     let s_scale = config.saturation / 100.0;
@@ -764,13 +721,24 @@ fn modulate_rgb(r: f64, g: f64, b: f64, config: &ModulateConfig) -> (f64, f64, f
             hsl_to_rgb(h_new, s_new, l_new)
         }
         ModulateSpace::Oklch => {
-            let (l, a, bk) = srgb_to_oklab(r, g, b);
-            let c = (a * a + bk * bk).sqrt();
-            let h = bk.atan2(a);
-            let l_new = (l * b_scale).clamp(0.0, 1.0);
-            let c_new = (c * s_scale).max(0.0);
-            let h_new = h + (config.hue - 100.0) * (PI / 100.0);
-            oklab_to_srgb(l_new, c_new * h_new.cos(), c_new * h_new.sin())
+            let lab = srgb_f32_to_oklab(OkRgb::new(
+                r.clamp(0.0, 1.0) as f32,
+                g.clamp(0.0, 1.0) as f32,
+                b.clamp(0.0, 1.0) as f32,
+            ));
+            let c = (f64::from(lab.a).hypot(f64::from(lab.b))) * s_scale;
+            let h = f64::from(lab.b).atan2(f64::from(lab.a)) + (config.hue - 100.0) * (PI / 100.0);
+            let l_new = (f64::from(lab.l) * b_scale).clamp(0.0, 1.0) as f32;
+            let rgb = oklab_to_srgb_f32(Oklab {
+                l: l_new,
+                a: (c * h.cos()) as f32,
+                b: (c * h.sin()) as f32,
+            });
+            (
+                f64::from(rgb.r).clamp(0.0, 1.0),
+                f64::from(rgb.g).clamp(0.0, 1.0),
+                f64::from(rgb.b).clamp(0.0, 1.0),
+            )
         }
     }
 }
@@ -1199,27 +1167,20 @@ pub fn clahe(image: &mut Image, config: &ClaheConfig) -> Result<(), MagickError>
             image.pixels = DynamicImage::ImageLumaA16(out);
         }
         DynamicImage::ImageRgb8(buf) => {
-            let lab: Vec<(f32, f32, f32)> = buf
+            let lab: Vec<Oklab> = buf
                 .as_raw()
                 .par_chunks_exact(3)
-                .map(|px| {
-                    let (l, a, b) = srgb_to_oklab(
-                        f64::from(px[0]) / 255.0,
-                        f64::from(px[1]) / 255.0,
-                        f64::from(px[2]) / 255.0,
-                    );
-                    (l as f32, a as f32, b as f32)
-                })
+                .map(|px| srgb_to_oklab(OkRgb::new(px[0], px[1], px[2])))
                 .collect();
-            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.0).collect();
+            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.l).collect();
             let eq_l = clahe_plane(&l_plane, width, height, config);
             let mut raw = vec![0u8; width * height * 3];
             raw.par_chunks_exact_mut(3).zip(lab.par_iter().zip(eq_l.par_iter())).for_each(
-                |(px, (&(_, a, b), &nl))| {
-                    let (r, g, bl) = oklab_to_srgb(f64::from(nl), f64::from(a), f64::from(b));
-                    px[0] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    px[1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    px[2] = (bl.clamp(0.0, 1.0) * 255.0).round() as u8;
+                |(px, (ok, &nl))| {
+                    let rgb = oklab_to_srgb(Oklab { l: nl, a: ok.a, b: ok.b });
+                    px[0] = rgb.r;
+                    px[1] = rgb.g;
+                    px[2] = rgb.b;
                 },
             );
             let out = ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(width as u32, height as u32, raw)
@@ -1227,27 +1188,20 @@ pub fn clahe(image: &mut Image, config: &ClaheConfig) -> Result<(), MagickError>
             image.pixels = DynamicImage::ImageRgb8(out);
         }
         DynamicImage::ImageRgba8(buf) => {
-            let lab: Vec<(f32, f32, f32)> = buf
+            let lab: Vec<Oklab> = buf
                 .as_raw()
                 .par_chunks_exact(4)
-                .map(|px| {
-                    let (l, a, b) = srgb_to_oklab(
-                        f64::from(px[0]) / 255.0,
-                        f64::from(px[1]) / 255.0,
-                        f64::from(px[2]) / 255.0,
-                    );
-                    (l as f32, a as f32, b as f32)
-                })
+                .map(|px| srgb_to_oklab(OkRgb::new(px[0], px[1], px[2])))
                 .collect();
-            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.0).collect();
+            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.l).collect();
             let eq_l = clahe_plane(&l_plane, width, height, config);
             let mut raw = buf.as_raw().clone();
             raw.par_chunks_exact_mut(4).zip(lab.par_iter().zip(eq_l.par_iter())).for_each(
-                |(px, (&(_, a, b), &nl))| {
-                    let (r, g, bl) = oklab_to_srgb(f64::from(nl), f64::from(a), f64::from(b));
-                    px[0] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    px[1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    px[2] = (bl.clamp(0.0, 1.0) * 255.0).round() as u8;
+                |(px, (ok, &nl))| {
+                    let rgb = oklab_to_srgb(Oklab { l: nl, a: ok.a, b: ok.b });
+                    px[0] = rgb.r;
+                    px[1] = rgb.g;
+                    px[2] = rgb.b;
                 },
             );
             let out = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width as u32, height as u32, raw)
@@ -1255,27 +1209,26 @@ pub fn clahe(image: &mut Image, config: &ClaheConfig) -> Result<(), MagickError>
             image.pixels = DynamicImage::ImageRgba8(out);
         }
         DynamicImage::ImageRgb16(buf) => {
-            let lab: Vec<(f32, f32, f32)> = buf
+            let lab: Vec<Oklab> = buf
                 .as_raw()
                 .par_chunks_exact(3)
                 .map(|px| {
-                    let (l, a, b) = srgb_to_oklab(
-                        f64::from(px[0]) / 65535.0,
-                        f64::from(px[1]) / 65535.0,
-                        f64::from(px[2]) / 65535.0,
-                    );
-                    (l as f32, a as f32, b as f32)
+                    srgb_f32_to_oklab(OkRgb::new(
+                        f32::from(px[0]) / 65535.0,
+                        f32::from(px[1]) / 65535.0,
+                        f32::from(px[2]) / 65535.0,
+                    ))
                 })
                 .collect();
-            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.0).collect();
+            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.l).collect();
             let eq_l = clahe_plane(&l_plane, width, height, config);
             let mut raw = vec![0u16; width * height * 3];
             raw.par_chunks_exact_mut(3).zip(lab.par_iter().zip(eq_l.par_iter())).for_each(
-                |(px, (&(_, a, b), &nl))| {
-                    let (r, g, bl) = oklab_to_srgb(f64::from(nl), f64::from(a), f64::from(b));
-                    px[0] = (r.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                    px[1] = (g.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                    px[2] = (bl.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                |(px, (ok, &nl))| {
+                    let rgb = oklab_to_srgb_f32(Oklab { l: nl, a: ok.a, b: ok.b });
+                    px[0] = (rgb.r.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                    px[1] = (rgb.g.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                    px[2] = (rgb.b.clamp(0.0, 1.0) * 65535.0).round() as u16;
                 },
             );
             let out = ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(width as u32, height as u32, raw)
@@ -1283,27 +1236,26 @@ pub fn clahe(image: &mut Image, config: &ClaheConfig) -> Result<(), MagickError>
             image.pixels = DynamicImage::ImageRgb16(out);
         }
         DynamicImage::ImageRgba16(buf) => {
-            let lab: Vec<(f32, f32, f32)> = buf
+            let lab: Vec<Oklab> = buf
                 .as_raw()
                 .par_chunks_exact(4)
                 .map(|px| {
-                    let (l, a, b) = srgb_to_oklab(
-                        f64::from(px[0]) / 65535.0,
-                        f64::from(px[1]) / 65535.0,
-                        f64::from(px[2]) / 65535.0,
-                    );
-                    (l as f32, a as f32, b as f32)
+                    srgb_f32_to_oklab(OkRgb::new(
+                        f32::from(px[0]) / 65535.0,
+                        f32::from(px[1]) / 65535.0,
+                        f32::from(px[2]) / 65535.0,
+                    ))
                 })
                 .collect();
-            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.0).collect();
+            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.l).collect();
             let eq_l = clahe_plane(&l_plane, width, height, config);
             let mut raw = buf.as_raw().clone();
             raw.par_chunks_exact_mut(4).zip(lab.par_iter().zip(eq_l.par_iter())).for_each(
-                |(px, (&(_, a, b), &nl))| {
-                    let (r, g, bl) = oklab_to_srgb(f64::from(nl), f64::from(a), f64::from(b));
-                    px[0] = (r.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                    px[1] = (g.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                    px[2] = (bl.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                |(px, (ok, &nl))| {
+                    let rgb = oklab_to_srgb_f32(Oklab { l: nl, a: ok.a, b: ok.b });
+                    px[0] = (rgb.r.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                    px[1] = (rgb.g.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                    px[2] = (rgb.b.clamp(0.0, 1.0) * 65535.0).round() as u16;
                 },
             );
             let out =
@@ -1312,24 +1264,20 @@ pub fn clahe(image: &mut Image, config: &ClaheConfig) -> Result<(), MagickError>
             image.pixels = DynamicImage::ImageRgba16(out);
         }
         DynamicImage::ImageRgb32F(buf) => {
-            let lab: Vec<(f32, f32, f32)> = buf
+            let lab: Vec<Oklab> = buf
                 .as_raw()
                 .par_chunks_exact(3)
-                .map(|px| {
-                    let (l, a, b) =
-                        srgb_to_oklab(f64::from(px[0]), f64::from(px[1]), f64::from(px[2]));
-                    (l as f32, a as f32, b as f32)
-                })
+                .map(|px| srgb_f32_to_oklab(OkRgb::new(px[0], px[1], px[2])))
                 .collect();
-            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.0).collect();
+            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.l).collect();
             let eq_l = clahe_plane(&l_plane, width, height, config);
             let mut raw = vec![0.0f32; width * height * 3];
             raw.par_chunks_exact_mut(3).zip(lab.par_iter().zip(eq_l.par_iter())).for_each(
-                |(px, (&(_, a, b), &nl))| {
-                    let (r, g, bl) = oklab_to_srgb(f64::from(nl), f64::from(a), f64::from(b));
-                    px[0] = r as f32;
-                    px[1] = g as f32;
-                    px[2] = bl as f32;
+                |(px, (ok, &nl))| {
+                    let rgb = oklab_to_srgb_f32(Oklab { l: nl, a: ok.a, b: ok.b });
+                    px[0] = rgb.r.clamp(0.0, 1.0);
+                    px[1] = rgb.g.clamp(0.0, 1.0);
+                    px[2] = rgb.b.clamp(0.0, 1.0);
                 },
             );
             let out =
@@ -1337,24 +1285,20 @@ pub fn clahe(image: &mut Image, config: &ClaheConfig) -> Result<(), MagickError>
             image.pixels = DynamicImage::ImageRgb32F(out);
         }
         DynamicImage::ImageRgba32F(buf) => {
-            let lab: Vec<(f32, f32, f32)> = buf
+            let lab: Vec<Oklab> = buf
                 .as_raw()
                 .par_chunks_exact(4)
-                .map(|px| {
-                    let (l, a, b) =
-                        srgb_to_oklab(f64::from(px[0]), f64::from(px[1]), f64::from(px[2]));
-                    (l as f32, a as f32, b as f32)
-                })
+                .map(|px| srgb_f32_to_oklab(OkRgb::new(px[0], px[1], px[2])))
                 .collect();
-            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.0).collect();
+            let l_plane: Vec<f32> = lab.par_iter().map(|p| p.l).collect();
             let eq_l = clahe_plane(&l_plane, width, height, config);
             let mut raw = buf.as_raw().clone();
             raw.par_chunks_exact_mut(4).zip(lab.par_iter().zip(eq_l.par_iter())).for_each(
-                |(px, (&(_, a, b), &nl))| {
-                    let (r, g, bl) = oklab_to_srgb(f64::from(nl), f64::from(a), f64::from(b));
-                    px[0] = r as f32;
-                    px[1] = g as f32;
-                    px[2] = bl as f32;
+                |(px, (ok, &nl))| {
+                    let rgb = oklab_to_srgb_f32(Oklab { l: nl, a: ok.a, b: ok.b });
+                    px[0] = rgb.r.clamp(0.0, 1.0);
+                    px[1] = rgb.g.clamp(0.0, 1.0);
+                    px[2] = rgb.b.clamp(0.0, 1.0);
                 },
             );
             let out =

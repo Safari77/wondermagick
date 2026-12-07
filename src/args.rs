@@ -104,6 +104,18 @@ pub enum Arg {
     Clahe,
     Profile,
     Intent,
+    Background,
+    Gravity,
+    Geometry,
+    Compose,
+    Dissolve,
+    Composite,
+    Flatten,
+    Watermark,
+    Rotate,
+    Transpose,
+    Transverse,
+    Deskew,
 }
 
 impl Arg {
@@ -161,6 +173,18 @@ impl Arg {
             Arg::Clahe => true,
             Arg::Profile => true,
             Arg::Intent => true,
+            Arg::Background => true,
+            Arg::Gravity => true,
+            Arg::Geometry => matches!(sign, ArgSign::Minus),
+            Arg::Compose => true,
+            Arg::Dissolve => matches!(sign, ArgSign::Minus),
+            Arg::Composite => false,
+            Arg::Flatten => false,
+            Arg::Watermark => true,
+            Arg::Rotate => true,
+            Arg::Transpose => false,
+            Arg::Transverse => false,
+            Arg::Deskew => true,
         }
     }
 
@@ -267,6 +291,38 @@ impl Arg {
             }
             Arg::Intent => {
                 "type of rendering intent for ICC conversion (perceptual, relative, saturation, absolute)"
+            }
+            Arg::Background => {
+                "background color (named color like white/black/none/transparent, #RRGGBB[AA], or rgb()/rgba())"
+            }
+            Arg::Gravity => {
+                "placement anchor (NorthWest, North, NorthEast, West, Center, East, SouthWest, South, SouthEast)"
+            }
+            Arg::Geometry => {
+                "preferred size and/or offset for compositing ([WxH][+X+Y]; +geometry resets)"
+            }
+            Arg::Compose => {
+                "set image composite operator (over, multiply, screen, overlay, dst-in, dst-out, difference, dissolve, copy-opacity, ...)"
+            }
+            Arg::Dissolve => {
+                "set opacity percentage for -composite (format: src_pct[x dst_pct][%]; +dissolve resets)"
+            }
+            Arg::Composite => {
+                "composite top source image (and optional 3rd mask image) onto destination image"
+            }
+            Arg::Flatten => {
+                "flatten sequence of images onto a canvas filled with -background color"
+            }
+            Arg::Watermark => {
+                "apply top image as a watermark onto base image ('default' or opacity[%][,scale=pct][,angle=deg][,spacing=px][,tile])"
+            }
+            Arg::Rotate => {
+                "apply clockwise rotation in degrees (format: degrees[<|>], fills corners with -background)"
+            }
+            Arg::Transpose => "flip image vertically and rotate 90 degrees clockwise",
+            Arg::Transverse => "flop image horizontally and rotate 90 degrees clockwise",
+            Arg::Deskew => {
+                "straighten a skewed scanned document ('default' or threshold[%][,max_angle])"
             }
         }
     }

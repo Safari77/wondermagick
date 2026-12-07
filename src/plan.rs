@@ -4,8 +4,9 @@ use std::{
 };
 
 use crate::arg_parsers::{
-    BlurGeometry, ChannelFormat, ColorModel, Colorspace, CropGeometry, FileFormat, GrayscaleMethod,
-    IdentifyFormat, InputFileArg, Location, ResizeGeometry, UnsharpenGeometry, parse_numeric_arg,
+    BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, FileFormat, Geometry,
+    Gravity, GrayscaleMethod, IdentifyFormat, InputFileArg, Location, ResizeGeometry,
+    UnsharpenGeometry, parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
 use crate::decode::decode;
@@ -18,11 +19,12 @@ use crate::{
     operations::Axis,
     operations::{
         Bm3dConfig, Bm3dDebConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig,
-        ConnectedComponentsConfig, DespeckleConfig, FxConfig, GammaConfig, LevelConfig,
-        ModulateConfig, MonochromeConfig, MorphologyConfig, NormalizeBackgroundConfig, Operation,
-        PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
-        RewriteOperation, SauvolaConfig, SigmoidalContrastConfig, StripProfileConfig, TextConfig,
-        TonemapConfig, WolfJolionConfig,
+        ComposeMethod, CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig,
+        DissolveConfig, FxConfig, GammaConfig, LevelConfig, ModulateConfig, MonochromeConfig,
+        MorphologyConfig, NormalizeBackgroundConfig, Operation, PhansalkarConfig, ProfileConfig,
+        ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig, SauvolaConfig,
+        SigmoidalContrastConfig, StripProfileConfig, TextConfig, TonemapConfig, WatermarkConfig,
+        WolfJolionConfig,
     },
     wm_try,
 };
@@ -380,6 +382,81 @@ impl ExecutionPlan {
                     .ok_or_else(|| ArgParseErr::with_msg("intent: value is not valid UTF-8"))?;
                 self.modifiers.intent = ProfileIntent::parse_arg(val_str)?;
             }
+            Arg::Background => {
+                self.modifiers.background = Some(Color::try_from(value.unwrap())?);
+            }
+            Arg::Gravity => {
+                self.modifiers.gravity = Gravity::try_from(value.unwrap())?;
+            }
+            Arg::Geometry => {
+                if matches!(signed_arg.sign, ArgSign::Plus) {
+                    self.modifiers.geometry = None;
+                } else {
+                    self.modifiers.geometry = Some(Geometry::try_from(value.unwrap())?);
+                }
+            }
+            Arg::Compose => {
+                self.modifiers.compose = ComposeMethod::try_from(value.unwrap())?;
+            }
+            Arg::Dissolve => {
+                if matches!(signed_arg.sign, ArgSign::Plus) {
+                    self.modifiers.dissolve = None;
+                } else {
+                    let val_str = value.unwrap().to_str().ok_or_else(|| {
+                        ArgParseErr::with_msg("dissolve: value is not valid UTF-8")
+                    })?;
+                    self.modifiers.dissolve = Some(DissolveConfig::parse_arg(val_str)?);
+                }
+            }
+            Arg::Composite => {
+                let config = CompositeConfig {
+                    method: self.modifiers.compose,
+                    gravity: self.modifiers.gravity,
+                    geometry: self.modifiers.geometry,
+                    dissolve: self.modifiers.dissolve,
+                };
+                self.add_rewrite(RewriteOperation::Composite(config))?;
+            }
+            Arg::Flatten => {
+                self.add_rewrite(RewriteOperation::Flatten {
+                    background: self.modifiers.background.unwrap_or_default(),
+                    method: self.modifiers.compose,
+                })?;
+            }
+            Arg::Watermark => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("watermark: value is not valid UTF-8"))?;
+                let config = WatermarkConfig::parse_arg(
+                    val_str,
+                    self.modifiers.compose,
+                    self.modifiers.gravity,
+                    self.modifiers.geometry,
+                )?;
+                self.add_rewrite(RewriteOperation::Watermark(config))?;
+            }
+            Arg::Rotate => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("rotate: value is not valid UTF-8"))?;
+                let config = RotateConfig::parse_arg(
+                    val_str,
+                    self.modifiers.background.unwrap_or_default(),
+                )?;
+                self.add_operation(Operation::Rotate(config));
+            }
+            Arg::Transpose => self.add_operation(Operation::Transpose),
+            Arg::Transverse => self.add_operation(Operation::Transverse),
+            Arg::Deskew => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("deskew: value is not valid UTF-8"))?;
+                let config = DeskewConfig::parse_arg(val_str, self.modifiers.background)?;
+                self.add_operation(Operation::Deskew(config));
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -638,6 +715,11 @@ pub struct Modifiers {
     pub filter: Option<Filter>,
     pub colorspace: Option<Colorspace>,
     pub intent: ProfileIntent,
+    pub background: Option<Color>,
+    pub gravity: Gravity,
+    pub geometry: Option<Geometry>,
+    pub compose: ComposeMethod,
+    pub dissolve: Option<DissolveConfig>,
 }
 
 #[derive(Debug, Default, Copy, Clone)] // bools default to false

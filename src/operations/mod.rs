@@ -51,6 +51,10 @@ pub use tone::{
 };
 mod profile;
 pub use profile::{ProfileConfig, ProfileIntent, StripProfileConfig};
+mod rotate;
+pub use rotate::{DeskewConfig, RotateConfig};
+mod composite;
+pub use composite::{ComposeMethod, CompositeConfig, DissolveConfig, WatermarkConfig};
 
 use crate::{
     arg_parsers::{
@@ -109,6 +113,10 @@ pub enum Operation {
     Clahe(ClaheConfig),
     Profile(ProfileConfig),
     StripProfile(StripProfileConfig),
+    Rotate(RotateConfig),
+    Transpose,
+    Transverse,
+    Deskew(DeskewConfig),
 }
 
 impl Operation {
@@ -163,6 +171,10 @@ impl Operation {
             Operation::Clahe(config) => tone::clahe(image, config),
             Operation::Profile(config) => profile::apply_profile(image, config),
             Operation::StripProfile(config) => profile::strip_profile(image, config),
+            Operation::Rotate(config) => rotate::rotate(image, config),
+            Operation::Transpose => rotate::transpose(image),
+            Operation::Transverse => rotate::transverse(image),
+            Operation::Deskew(config) => rotate::deskew(image, config),
         }
     }
 
@@ -219,6 +231,14 @@ impl Operation {
                 cfg.intent = mods.intent;
             }
             StripProfile(_) => (),
+            Rotate(cfg) => {
+                cfg.background = mods.background.unwrap_or_default();
+            }
+            Transpose => (),
+            Transverse => (),
+            Deskew(cfg) => {
+                cfg.background = mods.background;
+            }
         }
     }
 }
@@ -230,6 +250,12 @@ pub enum RewriteOperation {
         /// Rewrite the color model to true color (`sRGB`) when the channel count is exceeded?
         fallback_for_channel_count: bool,
     },
+    Composite(CompositeConfig),
+    Flatten {
+        background: crate::arg_parsers::Color,
+        method: ComposeMethod,
+    },
+    Watermark(WatermarkConfig),
 }
 
 impl RewriteOperation {
@@ -241,6 +267,11 @@ impl RewriteOperation {
                 sequence.push(image);
                 Ok(())
             }
+            RewriteOperation::Composite(config) => composite::composite(sequence, config),
+            &RewriteOperation::Flatten { background, method } => {
+                composite::flatten(sequence, background, method)
+            }
+            RewriteOperation::Watermark(config) => composite::watermark(sequence, config),
         }
     }
 }
