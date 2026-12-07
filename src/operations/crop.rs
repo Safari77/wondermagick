@@ -27,16 +27,28 @@ pub fn crop_on_load(
 }
 
 pub fn crop(image: &mut Image, geom: &CropGeometry) -> Result<(), crate::error::MagickError> {
-    // TODO: lots of flags and edge cases
-    if geom.percentage_mode {
-        panic!("Percentage crop is not yet implemented")
-    }
-
     let area = geom.area;
+    let img_w = image.pixels.width();
+    let img_h = image.pixels.height();
+
+    let width = match area.width {
+        Some(w) if geom.percentage_mode => {
+            ((f64::from(img_w) * f64::from(w) / 100.0).round() as u32).max(1)
+        }
+        Some(w) => w,
+        None => img_w,
+    };
+    let height = match area.height {
+        Some(h) if geom.percentage_mode => {
+            ((f64::from(img_h) * f64::from(h) / 100.0).round() as u32).max(1)
+        }
+        Some(h) => h,
+        None => img_h,
+    };
 
     let new_geom = LoadCropGeometry {
-        width: area.width.unwrap_or(image.pixels.width()),
-        height: area.height.unwrap_or(image.pixels.height()),
+        width,
+        height,
         xoffset: area
             .xoffset
             .unwrap_or(0)

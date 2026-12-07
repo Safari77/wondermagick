@@ -20,15 +20,16 @@ use crate::{
     error::MagickError,
     operations::Axis,
     operations::{
-        AlphaConfig, AlphaMethod, Bm3dConfig, Bm3dDebConfig, BorderConfig,
-        BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod, CompositeConfig,
-        ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig, ExtentConfig,
-        FxConfig, GammaConfig, LayersMethod, LevelConfig, ModulateConfig, MonochromeConfig,
-        MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig, Operation, PhansalkarConfig,
-        ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
-        SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SpliceConfig, StripProfileConfig,
-        TextConfig, TonemapConfig, TransparentConfig, TrimConfig, WatermarkConfig,
-        WolfJolionConfig, parse_delay_ms, parse_loop_count,
+        AlphaConfig, AlphaMethod, AppendConfig, AppendDirection, Bm3dConfig, Bm3dDebConfig,
+        BorderConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod,
+        CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DissolveConfig,
+        ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, ModulateConfig,
+        MonochromeConfig, MontageConfig, MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig,
+        Operation, PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
+        RewriteOperation, RotateConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig,
+        SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TonemapConfig,
+        TransparentConfig, TrimConfig, WatermarkConfig, WolfJolionConfig, parse_delay_ms,
+        parse_loop_count,
     },
     wm_try,
 };
@@ -48,6 +49,8 @@ pub struct ExecutionPlan {
     /// Current state of modifiers that apply to some operations. Modifiers are used by and applied
     /// to all later operations, when we add the operations to the `execution` list.
     modifiers: Modifiers,
+    /// Current nesting depth of `( ... )` parenthesis sub-stacks during parsing.
+    paren_depth: usize,
 }
 
 /// Magick script occurs in a sequential order, manipulating a list of images.
@@ -91,6 +94,9 @@ enum ExecutionStep {
     InputFile(FilePlan),
     Canvas(CanvasConfig, Vec<Operation>),
     Write(Location, Option<FileFormat>, Modifiers),
+    PushStack,
+    PopStack,
+    StackOp(StackOperation),
 }
 
 impl ExecutionPlan {
@@ -167,7 +173,12 @@ impl ExecutionPlan {
                 }
             }
             Arg::Crop => {
-                self.add_operation(Operation::Crop(CropGeometry::try_from(value.unwrap())?))
+                let geom = CropGeometry::try_from(value.unwrap())?;
+                if geom.slice_into_many && !self.execution.is_empty() {
+                    self.add_rewrite(RewriteOperation::TileCrop(geom))?;
+                } else {
+                    self.add_operation(Operation::Crop(geom));
+                }
             }
             Arg::Despeckle => {
                 let val_str = value
@@ -613,6 +624,98 @@ impl ExecutionPlan {
                     "-list must be invoked as the first argument (e.g. `wm-convert -list format`)",
                 ));
             }
+            Arg::Append => {
+                let direction = if matches!(signed_arg.sign, ArgSign::Plus) {
+                    AppendDirection::Horizontal
+                } else {
+                    AppendDirection::Vertical
+                };
+                self.add_rewrite(RewriteOperation::Append(AppendConfig {
+                    direction,
+                    spacing: 0,
+                    gravity: self.modifiers.gravity,
+                    background: self.modifiers.background.unwrap_or_default(),
+                }))?;
+            }
+            Arg::Smush => {
+                let direction = if matches!(signed_arg.sign, ArgSign::Plus) {
+                    AppendDirection::Horizontal
+                } else {
+                    AppendDirection::Vertical
+                };
+                let spacing: i32 = parse_numeric_arg(value.unwrap())?;
+                self.add_rewrite(RewriteOperation::Append(AppendConfig {
+                    direction,
+                    spacing,
+                    gravity: self.modifiers.gravity,
+                    background: self.modifiers.background.unwrap_or_default(),
+                }))?;
+            }
+            Arg::Montage => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("montage: value is not valid UTF-8"))?;
+                let config = MontageConfig::parse_arg(
+                    val_str,
+                    self.modifiers.gravity,
+                    self.modifiers.background.unwrap_or_default(),
+                )?;
+                self.add_rewrite(RewriteOperation::Montage(config))?;
+            }
+            Arg::Clone => {
+                let val_str =
+                    match value {
+                        Some(v) => Some(v.to_str().ok_or_else(|| {
+                            ArgParseErr::with_msg("clone: value is not valid UTF-8")
+                        })?),
+                        None => None,
+                    };
+                let op = StackOperation::parse_clone(val_str)?;
+                self.add_stack_op(op)?;
+            }
+            Arg::Delete => {
+                let val_str = match value {
+                    Some(v) => Some(v.to_str().ok_or_else(|| {
+                        ArgParseErr::with_msg("delete: value is not valid UTF-8")
+                    })?),
+                    None => None,
+                };
+                let op = StackOperation::parse_delete(val_str)?;
+                self.add_stack_op(op)?;
+            }
+            Arg::Swap => {
+                let val_str =
+                    match value {
+                        Some(v) => Some(v.to_str().ok_or_else(|| {
+                            ArgParseErr::with_msg("swap: value is not valid UTF-8")
+                        })?),
+                        None => None,
+                    };
+                let op = StackOperation::parse_swap(val_str)?;
+                self.add_stack_op(op)?;
+            }
+            Arg::Reverse => {
+                self.add_stack_op(StackOperation::Reverse)?;
+            }
+            Arg::Duplicate => {
+                let val_str = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("duplicate: value is not valid UTF-8"))?;
+                let op = StackOperation::parse_duplicate(val_str)?;
+                self.add_stack_op(op)?;
+            }
+            Arg::Insert => {
+                let val_str = match value {
+                    Some(v) => Some(v.to_str().ok_or_else(|| {
+                        ArgParseErr::with_msg("insert: value is not valid UTF-8")
+                    })?),
+                    None => None,
+                };
+                let op = StackOperation::parse_insert(val_str)?;
+                self.add_stack_op(op)?;
+            }
             Arg::Negate => self.add_operation(Operation::Negate),
             Arg::Quality => self.modifiers.quality = Some(parse_numeric_arg(value.unwrap())?),
             Arg::Resize => self.add_operation(Operation::Resize(
@@ -689,6 +792,36 @@ impl ExecutionPlan {
         }
 
         self.execution.push(ExecutionStep::Canvas(config, ops));
+    }
+
+    pub fn push_stack(&mut self) {
+        self.paren_depth += 1;
+        self.execution.push(ExecutionStep::PushStack);
+    }
+
+    pub fn pop_stack(&mut self) -> Result<(), MagickError> {
+        if self.paren_depth == 0 {
+            return Err(wm_err!("unbalanced closing parenthesis `)`"));
+        }
+        self.paren_depth -= 1;
+        self.execution.push(ExecutionStep::PopStack);
+        Ok(())
+    }
+
+    pub fn verify_balanced_stacks(&self) -> Result<(), MagickError> {
+        if self.paren_depth != 0 {
+            return Err(wm_err!("unclosed opening parenthesis `(`"));
+        }
+        Ok(())
+    }
+
+    fn add_stack_op(&mut self, op: StackOperation) -> Result<(), ArgParseErr> {
+        if self.execution.is_empty() {
+            Err(ArgParseErr::with_msg(format_args!("no input file for stack operation {op:?}")))
+        } else {
+            self.execution.push(ExecutionStep::StackOp(op));
+            Ok(())
+        }
     }
 
     fn add_rewrite(&mut self, op: RewriteOperation) -> Result<(), ArgParseErr> {
@@ -768,6 +901,7 @@ impl ExecutionPlan {
         crate::init::init();
 
         let mut sequence: Vec<Image> = vec![];
+        let mut stack_frames: Vec<Vec<Image>> = vec![];
 
         let output = ExecutionStep::Write(
             self.output_file.clone(),
@@ -830,6 +964,21 @@ impl ExecutionPlan {
 
                 ExecutionStep::Rewrite(op) => {
                     op.execute(&mut sequence)?;
+                }
+                ExecutionStep::PushStack => {
+                    let parent = std::mem::take(&mut sequence);
+                    stack_frames.push(parent);
+                }
+                ExecutionStep::PopStack => {
+                    let mut parent = stack_frames
+                        .pop()
+                        .ok_or_else(|| wm_err!("unbalanced closing parenthesis `)`"))?;
+                    parent.append(&mut sequence);
+                    sequence = parent;
+                }
+                ExecutionStep::StackOp(op) => {
+                    let parent = stack_frames.last().map(Vec::as_slice);
+                    op.execute(&mut sequence, parent)?;
                 }
                 ExecutionStep::Write(location, format, modifiers) => {
                     if sequence.len() > 1

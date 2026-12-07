@@ -61,6 +61,10 @@ mod alpha;
 pub use alpha::{AlphaConfig, AlphaMethod, OpaqueConfig, TransparentConfig};
 mod animation;
 pub use animation::{LayersMethod, parse_delay_ms, parse_loop_count};
+mod stitch;
+pub use stitch::{AppendConfig, AppendDirection, MontageConfig};
+mod stack;
+pub use stack::StackOperation;
 
 use crate::{
     arg_parsers::{
@@ -316,6 +320,9 @@ pub enum RewriteOperation {
         background: crate::arg_parsers::Color,
         compose: ComposeMethod,
     },
+    Append(AppendConfig),
+    Montage(MontageConfig),
+    TileCrop(CropGeometry),
 }
 
 impl RewriteOperation {
@@ -337,6 +344,9 @@ impl RewriteOperation {
             &RewriteOperation::Layers { method, background, compose } => {
                 animation::layers(sequence, method, background, compose)
             }
+            RewriteOperation::Append(config) => stitch::append(sequence, config),
+            RewriteOperation::Montage(config) => stitch::montage(sequence, config),
+            RewriteOperation::TileCrop(geom) => stitch::tile_crop(sequence, geom),
         }
     }
 }

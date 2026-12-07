@@ -857,3 +857,87 @@ fn test_encoder_controls_and_list_cli() {
     let list_out = String::from_utf8_lossy(&list.stdout);
     assert!(list_out.contains("JP2") && list_out.contains("APNG") && list_out.contains("WEBP"));
 }
+
+#[test]
+fn test_stitching_tiling_and_parenthesis_stack_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let tmp_dir = env!("CARGO_TARGET_TMPDIR");
+    let side_by_side = format!("{}/side_by_side.png", tmp_dir);
+    let montaged = format!("{}/tile_montage.png", tmp_dir);
+    let swapped = format!("{}/swapped_append.png", tmp_dir);
+    for p in [&side_by_side, &montaged, &swapped] {
+        let _ = fs::remove_file(p);
+    }
+
+    // 1. Parenthesis sub-stack: clone parent, negate inside parens, +smush 4 horizontally
+    let sbs = Command::new(binary)
+        .args([
+            "canvas:size:20x10,solid,#ff0000",
+            "(",
+            "+clone",
+            "-negate",
+            ")",
+            "-background",
+            "white",
+            "+smush",
+            "4",
+            "-identify",
+            &side_by_side,
+        ])
+        .output()
+        .expect("side-by-side smush failed");
+    assert!(sbs.status.success(), "stderr: {}", String::from_utf8_lossy(&sbs.stderr));
+    let sbs_out = String::from_utf8_lossy(&sbs.stdout);
+    assert!(sbs_out.contains("44x10"), "expected 44x10 from 20 + 4 + 20, got: {sbs_out}");
+
+    // 2. Tile-splitting -crop 16x16 on a 32x32 image -> 4 tiles -> -reverse -> -montage tile=2x2,spacing=4 -> 44x44
+    let mtg = Command::new(binary)
+        .args([
+            "canvas:size:32x32,linear,45,#ff0000,#0000ff",
+            "-crop",
+            "16x16",
+            "-reverse",
+            "-background",
+            "black",
+            "-montage",
+            "tile=2x2,spacing=4",
+            "-identify",
+            &montaged,
+        ])
+        .output()
+        .expect("tile-crop + montage failed");
+    assert!(mtg.status.success(), "stderr: {}", String::from_utf8_lossy(&mtg.stderr));
+    let mtg_out = String::from_utf8_lossy(&mtg.stdout);
+    assert!(mtg_out.contains("44x44"), "expected 44x44 montage (2*16 + 3*4), got: {mtg_out}");
+
+    // 3. Stack controls: -duplicate, +swap, -delete, +insert, -append
+    let stk = Command::new(binary)
+        .args([
+            "canvas:size:10x5,solid,#ff0000",
+            "canvas:size:10x7,solid,#00ff00",
+            "-duplicate",
+            "1,0",
+            "+swap",
+            "-delete",
+            "0",
+            "+insert",
+            "-append",
+            "-identify",
+            &swapped,
+        ])
+        .output()
+        .expect("stack ops failed");
+    assert!(stk.status.success(), "stderr: {}", String::from_utf8_lossy(&stk.stderr));
+    let stk_out = String::from_utf8_lossy(&stk.stdout);
+    // Remaining images have heights 5 and 7 -> vertical -append = 10x12
+    assert!(stk_out.contains("10x12"), "expected 10x12 after stack ops + -append, got: {stk_out}");
+
+    // 4. Unbalanced parenthesis returns a clean error
+    let bad = Command::new(binary)
+        .args(["canvas:size:8x8,solid,#000000", "(", "+clone", "null:"])
+        .output()
+        .expect("unbalanced paren test failed to execute");
+    assert!(!bad.status.success());
+}

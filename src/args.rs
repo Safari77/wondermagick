@@ -140,6 +140,15 @@ pub enum Arg {
     Units,
     Define,
     List,
+    Append,
+    Smush,
+    Montage,
+    Clone,
+    Delete,
+    Swap,
+    Reverse,
+    Duplicate,
+    Insert,
 }
 
 impl Arg {
@@ -233,6 +242,15 @@ impl Arg {
             Arg::Units => true,
             Arg::Define => true,
             Arg::List => true,
+            Arg::Append => false,
+            Arg::Smush => true,
+            Arg::Montage => true,
+            Arg::Clone => matches!(sign, ArgSign::Minus),
+            Arg::Delete => matches!(sign, ArgSign::Minus),
+            Arg::Swap => matches!(sign, ArgSign::Minus),
+            Arg::Reverse => false,
+            Arg::Duplicate => true,
+            Arg::Insert => matches!(sign, ArgSign::Minus),
         }
     }
 
@@ -430,6 +448,27 @@ impl Arg {
             Arg::List => {
                 "print a list of supported option arguments (format, filter, compose, gravity, intent, alpha)"
             }
+            Arg::Append => "append image sequence vertically (-append) or horizontally (+append)",
+            Arg::Smush => {
+                "append image sequence with pixel spacing/overlap (-smush vertical, +smush horizontal)"
+            }
+            Arg::Montage => {
+                "arrange image sequence into a contact-sheet grid ('default' or tile=CxR,spacing=px,cell=WxH)"
+            }
+            Arg::Clone => {
+                "clone images from stack (or parent stack inside parentheses; +clone copies last image)"
+            }
+            Arg::Delete => "delete images at index/range from stack (+delete deletes last image)",
+            Arg::Swap => {
+                "swap two images in the stack (e.g. -swap 0,1; +swap swaps last two images)"
+            }
+            Arg::Reverse => "reverse the order of images in the current sequence",
+            Arg::Duplicate => {
+                "duplicate images in the stack (format: count[,indexes], e.g. 2 or 1,0--1)"
+            }
+            Arg::Insert => {
+                "insert last image into stack at target index (+insert inserts at index 0)"
+            }
         }
     }
 }
@@ -505,6 +544,14 @@ pub fn parse_args(mut args: Vec<OsString>) -> Result<ExecutionPlan, MagickError>
 
     let mut iter = args.into_iter().skip(1); // skip argv[0], path to our binary
     while let Some(raw_arg) = iter.next() {
+        if raw_arg.as_os_str() == OsStr::new("(") {
+            plan.push_stack();
+            continue;
+        }
+        if raw_arg.as_os_str() == OsStr::new(")") {
+            plan.pop_stack()?;
+            continue;
+        }
         if optionlike(&raw_arg) {
             // A file named "-foobar.jpg" will be parsed as an option.
             // Sadly imagemagick does not support the -- convention to separate options and filenames,
@@ -530,6 +577,7 @@ pub fn parse_args(mut args: Vec<OsString>) -> Result<ExecutionPlan, MagickError>
             }
         }
     }
+    plan.verify_balanced_stacks()?;
     Ok(plan)
 }
 
