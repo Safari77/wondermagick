@@ -273,6 +273,9 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
                 "  -smart-sharpen  amount=0..5|0..500%, radius=0.1..50, mask=0..100[, threshold=0..1][, preview=mask]"
             );
             println!("  -high-pass      radius=0.1..200[, gain=0..5][, luma|rgb]");
+            println!(
+                "  -lens-distort   k1=-1..1[, k2=-1..1][, cx=0..1][, cy=0..1][, scale=0.25..4][, auto-crop|crop=fill|trim|none][, interp=bicubic|bilinear|nearest]"
+            );
         }
         Some("hsl") => {
             println!("8-band HSL Color Mixer bands:");

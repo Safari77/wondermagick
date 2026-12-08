@@ -572,12 +572,15 @@ struct WarpParams {
     dst_w: u32,
     dst_h: u32,
     channels: usize,
-    h_inv: [f64; 9],
     interp: PerspectiveInterp,
     bg: [f64; 4],
 }
 
-fn warp_f64_channels(p: &WarpParams, sample_at: impl Fn(i32, i32) -> [f64; 4] + Sync) -> Vec<f64> {
+fn warp_f64_channels<M, S>(p: &WarpParams, map_dst_to_src: &M, sample_at: S) -> Vec<f64>
+where
+    M: Fn(f64, f64) -> Option<(f64, f64)> + Sync,
+    S: Fn(i32, i32) -> [f64; 4] + Sync,
+{
     let mut out = vec![0.0f64; (p.dst_w as usize) * (p.dst_h as usize) * p.channels];
     let row_stride = (p.dst_w as usize) * p.channels;
     let max_x = f64::from(p.src_w) - 1.0;
@@ -587,7 +590,7 @@ fn warp_f64_channels(p: &WarpParams, sample_at: impl Fn(i32, i32) -> [f64; 4] + 
         let vf = y as f64;
         for x in 0..(p.dst_w as usize) {
             let uf = x as f64;
-            let px = match project_point(p.h_inv, uf, vf) {
+            let px = match map_dst_to_src(uf, vf) {
                 Some((sx, sy))
                     if sx >= -0.5 && sy >= -0.5 && sx <= max_x + 0.5 && sy <= max_y + 0.5 =>
                 {
@@ -667,6 +670,29 @@ fn warp_dynamic_image(
     interp: PerspectiveInterp,
     background: Color,
 ) -> DynamicImage {
+    warp_dynamic_image_with_map(
+        src,
+        dst_w,
+        dst_h,
+        &|u, v| project_point(h_inv, u, v),
+        interp,
+        background,
+    )
+}
+
+/// Resamples `src` into a `dst_w x dst_h` image using an inverse coordinate mapping
+/// `(dst_x, dst_y) -> Option<(src_x, src_y)>`, preserving all native bit depths and alpha.
+pub(crate) fn warp_dynamic_image_with_map<M>(
+    src: &DynamicImage,
+    dst_w: u32,
+    dst_h: u32,
+    map_dst_to_src: &M,
+    interp: PerspectiveInterp,
+    background: Color,
+) -> DynamicImage
+where
+    M: Fn(f64, f64) -> Option<(f64, f64)> + Sync,
+{
     let bg_r = f64::from(background.r) / 255.0;
     let bg_g = f64::from(background.g) / 255.0;
     let bg_b = f64::from(background.b) / 255.0;
@@ -679,7 +705,6 @@ fn warp_dynamic_image(
         dst_w,
         dst_h,
         channels,
-        h_inv,
         interp,
         bg,
     };
@@ -689,7 +714,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 1, [bg_luma * 255.0, 0.0, 0.0, 0.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 [f64::from(raw[cy * (sw as usize) + cx]), 0.0, 0.0, 0.0]
@@ -704,7 +729,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 2, [bg_luma * 255.0, bg_a * 255.0, 0.0, 0.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 2;
@@ -720,7 +745,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 3, [bg_r * 255.0, bg_g * 255.0, bg_b * 255.0, 255.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 3;
@@ -735,7 +760,7 @@ fn warp_dynamic_image(
             let raw = buf.as_raw();
             let p =
                 make_params(sw, sh, 4, [bg_r * 255.0, bg_g * 255.0, bg_b * 255.0, bg_a * 255.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 4;
@@ -754,7 +779,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 1, [bg_luma * 65535.0, 0.0, 0.0, 0.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 [f64::from(raw[cy * (sw as usize) + cx]), 0.0, 0.0, 0.0]
@@ -769,7 +794,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 2, [bg_luma * 65535.0, bg_a * 65535.0, 0.0, 0.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 2;
@@ -786,7 +811,7 @@ fn warp_dynamic_image(
             let raw = buf.as_raw();
             let p =
                 make_params(sw, sh, 3, [bg_r * 65535.0, bg_g * 65535.0, bg_b * 65535.0, 65535.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 3;
@@ -807,7 +832,7 @@ fn warp_dynamic_image(
                 4,
                 [bg_r * 65535.0, bg_g * 65535.0, bg_b * 65535.0, bg_a * 65535.0],
             );
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 4;
@@ -828,7 +853,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 3, [bg_r, bg_g, bg_b, 1.0]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 3;
@@ -841,7 +866,7 @@ fn warp_dynamic_image(
             let (sw, sh) = buf.dimensions();
             let raw = buf.as_raw();
             let p = make_params(sw, sh, 4, [bg_r, bg_g, bg_b, bg_a]);
-            let warped = warp_f64_channels(&p, |x, y| {
+            let warped = warp_f64_channels(&p, map_dst_to_src, |x, y| {
                 let cx = x.clamp(0, sw as i32 - 1) as usize;
                 let cy = y.clamp(0, sh as i32 - 1) as usize;
                 let base = (cy * (sw as usize) + cx) * 4;
@@ -855,11 +880,11 @@ fn warp_dynamic_image(
             let pixels: Vec<f32> = warped.into_iter().map(|v| v as f32).collect();
             DynamicImage::ImageRgba32F(Rgba32FImage::from_raw(dst_w, dst_h, pixels).unwrap())
         }
-        other => warp_dynamic_image(
+        other => warp_dynamic_image_with_map(
             &DynamicImage::ImageRgba8(other.to_rgba8()),
             dst_w,
             dst_h,
-            h_inv,
+            map_dst_to_src,
             interp,
             background,
         ),

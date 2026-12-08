@@ -1853,3 +1853,72 @@ fn test_smart_sharpen_and_high_pass_composite_cli() {
         "neutral gray high-pass should leave flat region unchanged"
     );
 }
+
+#[test]
+fn test_lens_distort_barrel_pincushion_and_auto_crop_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("solid16.png");
+
+    let buf = image::ImageBuffer::from_pixel(48, 36, image::Rgb([10000u16, 52000, 14000]));
+    image::DynamicImage::ImageRgb16(buf).save(&src_path).expect("save solid16.png");
+
+    // 1. Barrel warp with -background white and no auto-crop produces white corners.
+    let raw_out = dir.path().join("barrel_raw.png");
+    let res_raw = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "-background",
+            "white",
+            "-lens-distort",
+            "k1=0.3,k2=0.05",
+            raw_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("lens-distort raw CLI failed");
+    assert!(res_raw.status.success(), "stderr: {}", String::from_utf8_lossy(&res_raw.stderr));
+    let img_raw = image::open(&raw_out).expect("open barrel_raw.png");
+    let rgb16_raw = img_raw.as_rgb16().expect("lens-distort must preserve 16-bit depth");
+    assert_eq!(rgb16_raw.dimensions(), (48, 36));
+    assert_eq!(rgb16_raw.get_pixel(0, 0).0, [65535, 65535, 65535], "corner filled with white bg");
+
+    // 2. Auto-crop fill keeps 48x36 and eliminates all white corners.
+    let fill_out = dir.path().join("barrel_fill.png");
+    let res_fill = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "-background",
+            "white",
+            "-lens-distort",
+            "0.3,0.05,auto-crop",
+            fill_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("lens-distort fill CLI failed");
+    assert!(res_fill.status.success(), "stderr: {}", String::from_utf8_lossy(&res_fill.stderr));
+    let img_fill = image::open(&fill_out).expect("open barrel_fill.png");
+    let rgb16_fill = img_fill.as_rgb16().expect("auto-crop fill must preserve 16-bit depth");
+    assert_eq!(rgb16_fill.dimensions(), (48, 36));
+    assert_eq!(rgb16_fill.get_pixel(0, 0).0, [10000, 52000, 14000]);
+
+    // 3. Auto-crop trim crops strictly to valid bounds without upscaling.
+    let trim_out = dir.path().join("barrel_trim.png");
+    let res_trim = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "-background",
+            "white",
+            "-lens-distort",
+            "k1=0.3,k2=0.05,crop=trim",
+            trim_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("lens-distort trim CLI failed");
+    assert!(res_trim.status.success(), "stderr: {}", String::from_utf8_lossy(&res_trim.stderr));
+    let img_trim = image::open(&trim_out).expect("open barrel_trim.png");
+    let rgb16_trim = img_trim.as_rgb16().expect("auto-crop trim must preserve 16-bit depth");
+    assert!(rgb16_trim.width() < 48 && rgb16_trim.height() < 36);
+    assert_eq!(rgb16_trim.get_pixel(0, 0).0, [10000, 52000, 14000]);
+}

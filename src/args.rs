@@ -168,6 +168,7 @@ pub enum Arg {
     BwMix,
     SmartSharpen,
     HighPass,
+    LensDistort,
 }
 
 impl Arg {
@@ -289,6 +290,7 @@ impl Arg {
             Arg::BwMix => true,
             Arg::SmartSharpen => true,
             Arg::HighPass => true,
+            Arg::LensDistort => true,
         }
     }
 
@@ -563,6 +565,9 @@ impl Arg {
             }
             Arg::HighPass => {
                 "neutral-gray High-Pass detail filter for blend-mode sharpening (default or [radius=0.1..200][,gain=0..5|0..500%][,luma|rgb])"
+            }
+            Arg::LensDistort => {
+                "Brown-Conrady radial barrel/pincushion distortion (k1[,k2] or k1=-1..1,k2=-1..1[,cx=0..1][,cy=0..1][,scale=0.25..4][,auto-crop|crop=fill|trim|none][,interp=bicubic|bilinear|nearest])"
             }
         }
     }
