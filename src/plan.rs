@@ -25,13 +25,14 @@ use crate::{
         BorderConfig, BrightnessContrastConfig, BwMixConfig, CanvasConfig, ClaheConfig,
         ClarityConfig, ColorGradeConfig, ComposeMethod, CompositeConfig, ConnectedComponentsConfig,
         CurvesConfig, DehazeConfig, DeskewConfig, DespeckleConfig, DewarpConfig, DissolveConfig,
-        ExtentConfig, FxConfig, GammaConfig, HighPassConfig, HslConfig, LayersMethod,
-        LensDistortConfig, LevelConfig, LutConfig, MaskShapeConfig, ModulateConfig,
-        MonochromeConfig, MontageConfig, MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig,
-        Operation, PerspectiveConfig, PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig,
-        QuantizeConfig, RewriteOperation, RotateConfig, RoundCornersConfig, SauvolaConfig,
-        ShaveConfig, SigmoidalContrastConfig, SmartCropConfig, SmartSharpenConfig, SpliceConfig,
-        StackOperation, StripProfileConfig, TextConfig, TextureConfig, ToneConfig, TonemapConfig,
+        ExtentConfig, FxConfig, GammaConfig, GrainConfig, HalationConfig, HighPassConfig,
+        HslConfig, LayersMethod, LensDistortConfig, LevelConfig, LutConfig, MaskShapeConfig,
+        ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
+        NormalizeBackgroundConfig, OpaqueConfig, Operation, OrtonConfig, PerspectiveConfig,
+        PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
+        RewriteOperation, RotateConfig, RoundCornersConfig, SauvolaConfig, ShaveConfig,
+        SigmoidalContrastConfig, SmartCropConfig, SmartSharpenConfig, SpliceConfig, StackOperation,
+        StripProfileConfig, TextConfig, TextureConfig, ToneConfig, TonemapConfig,
         TransparentConfig, TrimConfig, VibranceConfig, VignetteConfig, WatermarkConfig,
         WhiteBalanceConfig, WolfJolionConfig, parse_delay_ms, parse_loop_count,
     },
@@ -936,6 +937,30 @@ impl ExecutionPlan {
                     .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for vignette"))?;
                 let config = VignetteConfig::parse_arg(s)?;
                 self.add_operation(Operation::Vignette(config));
+            }
+            Arg::Grain => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for grain"))?;
+                let config = GrainConfig::parse_arg(s)?;
+                self.add_operation(Operation::Grain(config));
+            }
+            Arg::Halation => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for halation"))?;
+                let config = HalationConfig::parse_arg(s)?;
+                self.add_operation(Operation::Halation(config));
+            }
+            Arg::Orton => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for orton"))?;
+                let config = OrtonConfig::parse_arg(s)?;
+                self.add_operation(Operation::Orton(config));
             }
         };
 

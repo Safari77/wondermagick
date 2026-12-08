@@ -170,6 +170,9 @@ pub enum Arg {
     HighPass,
     LensDistort,
     Vignette,
+    Grain,
+    Halation,
+    Orton,
 }
 
 impl Arg {
@@ -293,6 +296,9 @@ impl Arg {
             Arg::HighPass => true,
             Arg::LensDistort => true,
             Arg::Vignette => true,
+            Arg::Grain => true,
+            Arg::Halation => true,
+            Arg::Orton => true,
         }
     }
 
@@ -573,6 +579,15 @@ impl Arg {
             }
             Arg::Vignette => {
                 "post-crop vignette with highlight priority (default or [amount=-100..100][,midpoint=0..100][,roundness=-100..100][,feather=0..100][,highlights=0..100][,style=highlight|color|paint])"
+            }
+            Arg::Grain => {
+                "luminance-weighted organic film grain (default or [amount=0..100][,size=0..100][,roughness=0..100][,monochrome|color][,seed=u32])"
+            }
+            Arg::Halation => {
+                "linear-light highlight-thresholded red/orange film scatter or bloom (default or [amount=0..100][,radius=0.5..200][,threshold=0..1|0..100%][,color=<color>])"
+            }
+            Arg::Orton => {
+                "soft-focus dreamy Orton glow in linear light (default or [amount=0..100][,radius=0.5..200][,brightness=-50..50][,contrast=0..100][,saturation=-100..100])"
             }
         }
     }

@@ -1970,3 +1970,57 @@ fn test_post_crop_vignette_highlight_priority_cli() {
         rgb16.get_pixel(0, 47).0[0]
     );
 }
+
+#[test]
+fn test_film_grain_halation_and_orton_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("scene16.png");
+
+    // 48x32 16-bit scene: dark surroundings with a bright lamp on left and midtone patch on right.
+    let buf = image::ImageBuffer::from_fn(48, 32, |x, y| {
+        if (10..16).contains(&x) && (12..20).contains(&y) {
+            image::Rgb([65535u16, 65535, 65535])
+        } else if x >= 32 {
+            image::Rgb([32000u16, 32000, 32000])
+        } else {
+            image::Rgb([2500u16, 2500, 2500])
+        }
+    });
+    image::DynamicImage::ImageRgb16(buf).save(&src_path).expect("save scene16.png");
+
+    let out_path = dir.path().join("film_look16.png");
+    let res = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "-halation",
+            "amount=75,radius=5,threshold=75%",
+            "-orton",
+            "amount=35,radius=6,contrast=40",
+            "-grain",
+            "amount=35,size=30,roughness=55,monochrome,seed=11",
+            out_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("film CLI pipeline failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+
+    let img = image::open(&out_path).expect("open film_look16.png");
+    let rgb16 = img.as_rgb16().expect("film pipeline must preserve 16-bit RGB depth");
+    // Pixel right beside the bright lamp picks up warm red/orange halation glow (R > G > B).
+    let halo = rgb16.get_pixel(17, 16).0;
+    assert!(
+        halo[0] > 8000 && halo[0] > halo[1] && halo[1] > halo[2],
+        "expected warm red/orange halation next to bright lamp, got {halo:?}"
+    );
+    // Midtone patch on the right carries organic film grain variance.
+    let mut spread = 0u64;
+    for y in 4..28 {
+        for x in 34..46 {
+            spread += u64::from(rgb16.get_pixel(x, y).0[0].abs_diff(32000));
+        }
+    }
+    assert!(spread > 50_000, "expected noticeable midtone film grain variance, got {spread}");
+}

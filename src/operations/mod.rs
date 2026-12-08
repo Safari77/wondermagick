@@ -88,6 +88,8 @@ mod hsl;
 pub use hsl::{BwMixConfig, HslConfig};
 mod lens;
 pub use lens::{LensDistortConfig, VignetteConfig};
+mod film;
+pub use film::{GrainConfig, HalationConfig, OrtonConfig};
 
 use crate::{
     arg_parsers::{
@@ -179,6 +181,9 @@ pub enum Operation {
     HighPass(HighPassConfig),
     LensDistort(LensDistortConfig),
     Vignette(VignetteConfig),
+    Grain(GrainConfig),
+    Halation(HalationConfig),
+    Orton(OrtonConfig),
 }
 
 impl Operation {
@@ -269,6 +274,9 @@ impl Operation {
             Operation::HighPass(config) => unsharpen::high_pass(image, config),
             Operation::LensDistort(config) => lens::lens_distort(image, config),
             Operation::Vignette(config) => lens::vignette(image, config),
+            Operation::Grain(config) => film::apply_grain(image, config),
+            Operation::Halation(config) => film::apply_halation(image, config),
+            Operation::Orton(config) => film::apply_orton(image, config),
         }
     }
 
@@ -376,7 +384,7 @@ impl Operation {
             }
             Tone(_) | Vibrance(_) | Clarity(_) | Texture(_) | Dehaze(_) | WhiteBalance(_)
             | ColorGrade(_) | Curves(_) | Hsl(_) | BwMix(_) | SmartSharpen(_) | HighPass(_)
-            | Vignette(_) => (),
+            | Vignette(_) | Grain(_) | Halation(_) | Orton(_) => (),
         }
     }
 }
