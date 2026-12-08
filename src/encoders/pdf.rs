@@ -652,6 +652,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels,
             properties: InputProperties { filename: OsString::from("page.png"), color_type },
             animation: FrameMeta::default(),

@@ -155,6 +155,7 @@ mod tests {
                 exif: None,
                 xmp: None,
                 icc: None,
+                cicp: None,
                 pixels: image,
                 properties: InputProperties {
                     filename: "/some/path/test.png".into(),
@@ -181,6 +182,7 @@ mod tests {
                 exif: None,
                 xmp: None,
                 icc: None,
+                cicp: None,
                 pixels: DynamicImage::new_rgb8(1, 1),
                 properties: InputProperties {
                     filename: "cmyk.jpg".into(),
@@ -204,6 +206,7 @@ mod tests {
                 exif: None,
                 xmp: None,
                 icc: None,
+                cicp: None,
                 pixels: DynamicImage::new_rgba8(123, 42),
                 properties: InputProperties {
                     filename: "irrelevant.jpg".into(),
@@ -234,6 +237,7 @@ mod tests {
                 exif: None,
                 xmp: None,
                 icc: None,
+                cicp: None,
                 pixels: DynamicImage::new_rgba8(1, 1),
                 properties: InputProperties {
                     filename: "irrelevant.jpg".into(),

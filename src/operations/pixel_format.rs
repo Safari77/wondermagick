@@ -598,6 +598,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels,
             properties: InputProperties { filename: "test16.png".into(), color_type },
             animation: FrameMeta::default(),

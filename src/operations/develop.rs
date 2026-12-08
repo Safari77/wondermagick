@@ -1701,6 +1701,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb16(buf),
             properties: InputProperties {
                 filename: "test.png".into(),
@@ -1717,6 +1718,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba16(buf),
             properties: InputProperties {
                 filename: "test.png".into(),

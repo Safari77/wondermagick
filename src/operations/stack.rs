@@ -180,6 +180,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::new_rgb8(w, 1),
             properties: InputProperties {
                 filename: format!("{w}.png").into(),

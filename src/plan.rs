@@ -135,6 +135,18 @@ impl ExecutionPlan {
     ) -> Result<(), ArgParseErr> {
         match signed_arg.arg {
             Arg::AutoOrient => self.add_operation(Operation::AutoOrient),
+            Arg::Cicp => {
+                if matches!(signed_arg.sign, ArgSign::Plus) {
+                    self.add_operation(Operation::ClearCicp);
+                } else {
+                    let val_str = value
+                        .unwrap()
+                        .to_str()
+                        .ok_or_else(|| ArgParseErr::with_msg("cicp: value is not valid UTF-8"))?;
+                    let ov = crate::cicp::CicpOverride::parse_arg(val_str)?;
+                    self.add_operation(Operation::SetCicp(ov));
+                }
+            }
             Arg::Colorspace => {
                 let color = Colorspace::try_from(value.unwrap())?;
                 self.modifiers.colorspace = Some(color);
@@ -762,6 +774,7 @@ impl ExecutionPlan {
                 // https://usage.imagemagick.org/thumbnails/ says v6.5.4-7 onwards preserves them.
                 self.modifiers.strip.set_all(true);
                 self.modifiers.strip.icc = false;
+                self.modifiers.strip.cicp = false;
             }
             Arg::Format => {
                 self.modifiers.identify_format = Some(IdentifyFormat::try_from(value.unwrap())?)
@@ -1263,6 +1276,7 @@ impl ExecutionPlan {
                         exif: None,
                         xmp: None,
                         icc: None,
+                        cicp: None,
                         pixels: image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1)),
                         properties: crate::image::InputProperties {
                             filename: OsString::from("canvas"),
@@ -1456,13 +1470,14 @@ pub struct Strip {
     pub exif: bool,
     pub xmp: bool,
     pub icc: bool,
+    pub cicp: bool,
     // TODO: IPTC, etc: https://imagemagick.org/script/command-line-options.php#profile
 }
 
 impl Strip {
     pub fn set_all(&mut self, new_val: bool) {
         // enumerate the fields exhaustively so that the compiler complains if we miss any
-        *self = Self { exif: new_val, xmp: new_val, icc: new_val };
+        *self = Self { exif: new_val, xmp: new_val, icc: new_val, cicp: new_val };
     }
 }
 
@@ -1486,6 +1501,7 @@ mod tests {
                 exif: None,
                 xmp: None,
                 icc: None,
+                cicp: None,
                 pixels: image::DynamicImage::new_rgb8(1, 1),
                 properties: input.clone(),
                 animation: Default::default(),
@@ -1495,6 +1511,7 @@ mod tests {
                 exif: None,
                 xmp: None,
                 icc: None,
+                cicp: None,
                 pixels: image::DynamicImage::new_rgb8(1, 1),
                 properties: input.clone(),
                 animation: Default::default(),

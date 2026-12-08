@@ -5,6 +5,7 @@ use image::DynamicImage;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 
 use crate::arg_parsers::{BitDepth, Density, DensityUnits};
+use crate::cicp::Cicp;
 use crate::encoders::common::{
     apply_bit_depth, optimize_pixel_format, optimize_pixel_format_and_precision, write_metadata,
 };
@@ -62,25 +63,31 @@ fn build_phys_payload(density: Density, units: DensityUnits) -> [u8; 9] {
     payload
 }
 
-/// Inserts a `pHYs` chunk right after `IHDR` when `-density` is requested.
-fn write_png_with_phys<W: Write>(
+/// Inserts `cICP` (when RGB cICP metadata is present) and/or `pHYs` (when `-density` is
+/// requested) immediately after `IHDR`, before `PLTE`/`iCCP`/`IDAT` per PNG 3rd Edition.
+fn write_png_with_ancillary<W: Write>(
     png_bytes: &[u8],
-    density: Density,
-    units: DensityUnits,
+    cicp: Option<Cicp>,
+    density: Option<(Density, DensityUnits)>,
     writer: &mut W,
 ) -> Result<(), MagickError> {
     let chunks = parse_png_chunks(png_bytes)?;
     wm_try!(writer.write_all(&PNG_SIGNATURE));
-    let phys = build_phys_payload(density, units);
-    let mut wrote_phys = false;
+    let phys = density.map(|(d, u)| build_phys_payload(d, u));
+    let mut wrote_after_ihdr = false;
     for (ctype, data) in chunks {
-        if &ctype == b"pHYs" {
+        if (&ctype == b"pHYs" && phys.is_some()) || (&ctype == b"cICP" && cicp.is_some()) {
             continue;
         }
         write_png_chunk(writer, &ctype, &data)?;
-        if &ctype == b"IHDR" && !wrote_phys {
-            write_png_chunk(writer, b"pHYs", &phys)?;
-            wrote_phys = true;
+        if &ctype == b"IHDR" && !wrote_after_ihdr {
+            if let Some(c) = cicp {
+                write_png_chunk(writer, b"cICP", &c.to_bytes())?;
+            }
+            if let Some(ref phys_payload) = phys {
+                write_png_chunk(writer, b"pHYs", phys_payload)?;
+            }
+            wrote_after_ihdr = true;
         }
     }
     Ok(())
@@ -109,12 +116,16 @@ pub fn encode<W: Write>(
         optimize_pixel_format_and_precision(&pixels)
     };
 
-    if let Some(density) = modifiers.density {
+    // PNG Third Edition requires cICP matrix coefficients == 0 (RGB).
+    let png_cicp = image.cicp.filter(|c| c.matrix == 0);
+    let density = modifiers.density.map(|d| (d, modifiers.units));
+
+    if png_cicp.is_some() || density.is_some() {
         let mut buf = Vec::new();
         let mut encoder = PngEncoder::new_with_quality(&mut buf, compression, filter);
         write_metadata(&mut encoder, image);
         wm_try!(pixels_to_write.write_with_encoder(encoder));
-        write_png_with_phys(&buf, density, modifiers.units, writer)?;
+        write_png_with_ancillary(&buf, png_cicp, density, writer)?;
     } else {
         let mut encoder = PngEncoder::new_with_quality(writer, compression, filter);
         write_metadata(&mut encoder, image);
@@ -321,9 +332,14 @@ pub fn encode_apng<W: Write>(
         .ok_or_else(|| wm_err!("missing IHDR chunk in APNG frame 0"))?;
     write_png_chunk(writer, b"IHDR", &ihdr.1)?;
 
+    // Preserve cICP chunk right after IHDR when frame 0 carries RGB cICP metadata.
+    if let Some(c) = images.first().and_then(|i| i.cicp).filter(|c| c.matrix == 0) {
+        write_png_chunk(writer, b"cICP", &c.to_bytes())?;
+    }
+
     // Preserve ancillary metadata chunks from frame 0 (ICC, EXIF, XMP, etc.).
     for (ctype, data) in first_chunks {
-        if ctype != b"IHDR" && ctype != b"IDAT" && ctype != b"IEND" {
+        if ctype != b"IHDR" && ctype != b"cICP" && ctype != b"IDAT" && ctype != b"IEND" {
             write_png_chunk(writer, ctype, data)?;
         }
     }

@@ -1,4 +1,12 @@
-use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image, wm_err};
+use crate::{
+    arg_parse_err::ArgParseErr,
+    cicp::{
+        Cicp, CicpOverride, parse_cicp_preset, parse_cicp_tuple, parse_cicp_u8, parse_full_range,
+    },
+    error::MagickError,
+    image::Image,
+    wm_err,
+};
 use gainforge::{
     AgxCustomLook, AgxLook, CommonToneMapperParameters, FilmicSplineParameters, ForgeError,
     GainHdrMetadata, GamutClipping, JzazbzToneMapperParameters, MappingColorSpace,
@@ -146,9 +154,10 @@ impl AgxCustomLookConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TonemapConfig {
-    /// `None` means "auto".  Until PNG-chunk plumbing lands we fall back to
-    /// BT.2020 PQ full range.
-    pub cicp: Option<[u8; 4]>,
+    /// Optional cICP overrides applied on top of the auto-detected source cICP.
+    /// When empty (default), uses the cICP detected from PNG/AVIF/JPEG metadata and falls back
+    /// to BT.2020 PQ full range (`9,16,0,1`) when no cICP metadata is present.
+    pub cicp: CicpOverride,
     /// Source content peak luminance in nits (cd/m^2).
     pub nits: f32,
     /// Output (display) target peak luminance in nits, defaults to 100 (SDR).
@@ -176,7 +185,7 @@ pub struct TonemapConfig {
 impl Default for TonemapConfig {
     fn default() -> Self {
         Self {
-            cicp: Some([9, 16, 0, 1]),     // BT.2020 PQ Full Range
+            cicp: CicpOverride::default(), // auto-detect from source file, fallback BT.2020 PQ
             nits: 1000.0,                  // default content peak nits
             display_max_brightness: 100.0, // SDR target
             method: "itu2408".to_string(),
@@ -207,7 +216,7 @@ impl TonemapConfig {
         let mut config = Self::default();
         let mut custom_agx_specified = false;
         let mut explicit_agx_look = false;
-        let mut parts = s.split(',');
+        let mut parts = s.split(|c: char| c == ',' || c.is_ascii_whitespace());
 
         while let Some(part) = parts.next() {
             let part = part.trim();
@@ -218,48 +227,37 @@ impl TonemapConfig {
             if let Some(val) = part.strip_prefix("cicp=") {
                 let val = val.trim();
                 if val.eq_ignore_ascii_case("auto") {
-                    config.cicp = None;
+                    config.cicp = CicpOverride::default();
+                } else if let Some(preset) = parse_cicp_preset(val) {
+                    preset.validate_for_rgb_arg()?;
+                    config.cicp = CicpOverride::from_cicp(preset);
                 } else {
-                    let parse_byte = |v: &str| -> Result<u8, ArgParseErr> {
-                        v.trim().parse::<u8>().map_err(|_| {
-                            ArgParseErr::with_msg("invalid cicp value (must be integer 0-255)")
-                        })
-                    };
-
                     let cicp = if val.contains([':', '/', '-', '_']) {
-                        let mut pieces = val.split([':', '/', '-', '_']);
-                        let (Some(p1), Some(p2), Some(p3), Some(p4), None) = (
-                            pieces.next(),
-                            pieces.next(),
-                            pieces.next(),
-                            pieces.next(),
-                            pieces.next(),
-                        ) else {
-                            return Err(ArgParseErr::with_msg("cicp requires 4 values"));
-                        };
-                        [parse_byte(p1)?, parse_byte(p2)?, parse_byte(p3)?, parse_byte(p4)?]
+                        parse_cicp_tuple(val)?
                     } else {
-                        let p1 = parse_byte(val)?;
+                        let p1 = parse_cicp_u8(val, "primaries")?;
                         let p2_val = parts
                             .next()
                             .ok_or_else(|| ArgParseErr::with_msg("cicp requires 4 values"))?;
-                        let p2 = parse_byte(p2_val)?;
+                        let p2 = parse_cicp_u8(p2_val, "transfer")?;
                         let p3_val = parts
                             .next()
                             .ok_or_else(|| ArgParseErr::with_msg("cicp requires 4 values"))?;
-                        let p3 = parse_byte(p3_val)?;
+                        let p3 = parse_cicp_u8(p3_val, "matrix")?;
                         let p4_val = parts
                             .next()
                             .ok_or_else(|| ArgParseErr::with_msg("cicp requires 4 values"))?;
-                        let p4 = parse_byte(p4_val)?;
-                        [p1, p2, p3, p4]
+                        let p4 = parse_full_range(p4_val)?;
+                        Cicp { primaries: p1, transfer: p2, matrix: p3, full_range: p4 }
                     };
 
                     // Reject unsupported/ill-formed cICP now, before we spend
                     // CPU decoding an image we can't tone-map anyway.
-                    validate_cicp_arg(cicp)?;
-                    config.cicp = Some(cicp);
+                    cicp.validate_for_rgb_arg()?;
+                    config.cicp = CicpOverride::from_cicp(cicp);
                 }
+            } else if config.cicp.apply_kv_token(part)? {
+                // Individual cICP field override (`primaries=`, `transfer=`, `matrix=`, `full_range=`).
             } else if let Some(val) = part.strip_prefix("nits=") {
                 config.nits = parse_f32(val, "invalid nits value (must be float)")?;
             } else if let Some(val) = part
@@ -410,12 +408,15 @@ impl TonemapConfig {
                 custom_agx_specified = true;
             } else {
                 return Err(ArgParseErr::with_msg(
-                    "unknown tonemap parameter. Expected cicp, nits, tonemapping, exposure, colorspace, \
+                    "unknown tonemap parameter. Expected cicp, primaries, transfer, matrix, \
+                     full_range, nits, tonemapping, exposure, colorspace, \
                      gamut_clipping, max_luma, content_brightness, display_max_brightness, \
                      fs_* (filmic spline), agx_look, agx_slope, agx_power, agx_saturation, or agx_offset",
                 ));
             }
         }
+
+        validate_cicp_override(&config.cicp)?;
 
         if custom_agx_specified && !explicit_agx_look {
             config.agx_look = "custom".to_string();
@@ -507,28 +508,31 @@ fn check_positive_finite(v: f32, err: &'static str) -> Result<(), ArgParseErr> {
     Ok(())
 }
 
-/// Parse-time cICP validation. Keeps the accepted (primaries, transfer) set in
-/// sync with `get_color_profile` below so a bad profile errors before we bother
-/// decoding an image. `auto` (i.e. `None`) is validated later once resolved.
-fn validate_cicp_arg(cicp: [u8; 4]) -> Result<(), ArgParseErr> {
-    if cicp[2] != 0 {
+/// Parse-time validation for explicitly overridden cICP fields. Unspecified fields are resolved
+/// later from detected image metadata (falling back to BT.2020 PQ).
+fn validate_cicp_override(ov: &CicpOverride) -> Result<(), ArgParseErr> {
+    if let Some(matrix) = ov.matrix
+        && matrix != 0
+    {
         return Err(ArgParseErr::with_msg(
             "cICP matrix coefficients must be 0 (RGB); YCbCr/ICtCp is not supported",
         ));
     }
-    if cicp[3] > 1 {
-        return Err(ArgParseErr::with_msg(
-            "cICP video full range flag must be 0 (narrow) or 1 (full)",
-        ));
+    if let Some(primaries) = ov.primaries
+        && !Cicp::is_supported_rgb_pair(primaries, 13)
+    {
+        return Err(ArgParseErr::with_msg(format!(
+            "unsupported cICP primaries={primaries} (common: 1 sRGB/BT.709, 9 BT.2020, 12 Display P3)"
+        )));
     }
-    // Only the primaries/transfer pairs handled by get_color_profile are valid.
-    match (cicp[0], cicp[1]) {
-        (9, 16) | (9, 18) | (1, 13) | (12, 16) | (12, 13) => Ok(()),
-        _ => Err(ArgParseErr::with_msg(
-            "unsupported cICP primaries/transfer. Supported: 9-16 (BT.2020 PQ), \
-             9-18 (BT.2020 HLG), 12-16 (Display P3 PQ), 12-13 (Display P3), 1-13 (sRGB)",
-        )),
+    if let Some(transfer) = ov.transfer
+        && !Cicp::is_supported_rgb_pair(1, transfer)
+    {
+        return Err(ArgParseErr::with_msg(format!(
+            "unsupported cICP transfer={transfer} (common: 13 sRGB, 16 PQ, 18 HLG, 8 Linear, 1 BT.709)"
+        )));
     }
+    Ok(())
 }
 
 // -----------------------------------------------------------------------------
@@ -627,42 +631,8 @@ fn build_tone_mapping_method(config: &TonemapConfig) -> Result<ToneMappingMethod
 }
 
 // -----------------------------------------------------------------------------
-// cICP helpers (unchanged from the previous version)
+// Narrow-range expansion helpers
 // -----------------------------------------------------------------------------
-
-/// Validates the cICP bytes we do not otherwise interpret.
-fn validate_cicp(cicp: [u8; 4]) -> Result<(), MagickError> {
-    // PNG (and our RGB pipeline) only supports Matrix Coefficients = 0 (identity / RGB).
-    // Any other value would mean YCbCr/ICtCp-coded samples, which we cannot have here.
-    if cicp[2] != 0 {
-        return Err(wm_err!("unsupported cICP matrix coefficients {} (must be 0 / RGB)", cicp[2]));
-    }
-    // Video Full Range Flag is a boolean: 0 = narrow (16-235 scaled), 1 = full.
-    if cicp[3] > 1 {
-        return Err(wm_err!("invalid cICP video full range flag {} (must be 0 or 1)", cicp[3]));
-    }
-    Ok(())
-}
-
-/// Matches cICP integer profiles to moxcms ColorProfile constructors.
-fn get_color_profile(cicp: [u8; 4]) -> Result<ColorProfile, MagickError> {
-    // cicp = [Color Primaries, Transfer Characteristics, Matrix Coefficients, Range Flag]
-    match (cicp[0], cicp[1]) {
-        (9, 16) => Ok(ColorProfile::new_bt2020_pq()),
-        (9, 18) => Ok(ColorProfile::new_bt2020_hlg()),
-        (1, 13) => Ok(ColorProfile::new_srgb()),
-        (12, 16) => Ok(ColorProfile::new_display_p3_pq()),
-        (12, 13) => Ok(ColorProfile::new_display_p3()),
-        // TODO: moxcms 0.8 ships no ready-made Display P3 HLG profile. Build one via
-        // ColorProfile::new_from_cicp once we map raw cICP bytes to the moxcms CICP enums.
-        (12, 18) => Err(wm_err!("Display P3 + HLG (cICP 12-18) is not supported yet")),
-        _ => Err(wm_err!(
-            "Unsupported cICP profile: primaries={}, transfer={}. Common: 9-16 (BT.2020 PQ), 9-18 (BT.2020 HLG), 12-16 (Display P3 PQ), 12-13 (Display P3), 1-13 (sRGB)",
-            cicp[0],
-            cicp[1]
-        )),
-    }
-}
 
 /// Expands H.273 narrow (broadcast) range color samples to full range in place.
 /// Narrow range stores values in [16, 235] * 2^(n-8) for an n-bit image.
@@ -832,14 +802,13 @@ fn map_gray_rows<T: Copy + Default + Send + Sync, const HAS_ALPHA: bool>(
 }
 
 pub fn tonemap(image: &mut Image, config: &TonemapConfig) -> Result<(), MagickError> {
-    // 1. Determine Source Color Profile
-    // "auto" fallback: Default to BT2020 PQ until PNG chunk metadata extraction is implemented
-    let cicp = config.cicp.unwrap_or([9, 16, 0, 1]);
-    validate_cicp(cicp)?;
-    let src_profile = get_color_profile(cicp)?;
+    // 1. Determine source color profile from auto-detected image cICP + CLI overrides,
+    // falling back to BT.2020 PQ full range when the source has no cICP metadata.
+    let cicp = config.cicp.resolve(image.cicp, Cicp::BT2020_PQ);
+    let src_profile = cicp.to_moxcms_profile()?;
     // Narrow (broadcast) range data must be expanded to full range before the
     // transfer function is undone, otherwise every level is decoded wrong.
-    if cicp[3] == 0 {
+    if !cicp.full_range {
         expand_narrow_range(image)?;
     }
 
@@ -849,13 +818,16 @@ pub fn tonemap(image: &mut Image, config: &TonemapConfig) -> Result<(), MagickEr
     let is_default_curve =
         matches!(config.method.as_str(), "itu2408" | "rec2408" | "bt2408" | "default");
     let is_noclip = matches!(config.gamut_clipping.as_str(), "noclip" | "none" | "off" | "false");
-    if cicp[0] == 1
-        && cicp[1] == 13
+    if cicp.primaries == 1
+        && cicp.transfer == 13
         && (config.exposure - 1.0).abs() <= f32::EPSILON
         && (config.nits - config.display_max_brightness).abs() <= f32::EPSILON
         && is_default_curve
         && is_noclip
     {
+        if !cicp.full_range {
+            image.cicp = Some(Cicp::SRGB);
+        }
         return Ok(());
     }
 
@@ -1149,11 +1121,9 @@ pub fn tonemap(image: &mut Image, config: &TonemapConfig) -> Result<(), MagickEr
 
     image.pixels = mapped;
 
-    // The pixels are now sRGB. Whatever colour metadata `Image` carries (ICC
-    // blob and/or cICP) must be retagged to sRGB here, otherwise a downstream
-    // encoder will mis-label the output as BT.2020 PQ / HLG. sRGB cICP is
-    // [1, 13, 0, 1]; an sRGB ICC profile is `ColorProfile::new_srgb()`.
-    // TODO(color-metadata): reset image.<icc/cicp> to sRGB once that field is wired up.
+    // Retag color metadata to sRGB now that HDR pixels have been tone-mapped to SDR sRGB.
+    image.cicp = Some(Cicp::SRGB);
+    image.icc = None;
 
     Ok(())
 }
@@ -1198,4 +1168,101 @@ fn build_agx_look(config: &TonemapConfig) -> Result<AgxLook, MagickError> {
         }
     };
     Ok(look)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::{FrameMeta, InputProperties};
+    use image::ExtendedColorType;
+
+    fn make_rgb16_image(rgb: [u16; 3], cicp: Option<Cicp>) -> Image {
+        Image {
+            format: Some(image::ImageFormat::Png),
+            exif: None,
+            xmp: None,
+            icc: Some(vec![1, 2, 3]),
+            cicp,
+            pixels: DynamicImage::ImageRgb16(ImageBuffer::from_pixel(4, 4, ImgRgb(rgb))),
+            properties: InputProperties {
+                filename: "hdr.png".into(),
+                color_type: ExtendedColorType::Rgb16,
+            },
+            animation: FrameMeta::default(),
+        }
+    }
+
+    #[test]
+    fn default_tonemap_config_uses_auto_cicp() {
+        let cfg = TonemapConfig::default();
+        assert!(cfg.cicp.is_empty());
+        let parsed = TonemapConfig::parse_arg("default").unwrap();
+        assert!(parsed.cicp.is_empty());
+    }
+
+    #[test]
+    fn parse_arg_supports_full_and_partial_cicp_overrides() {
+        // Space-separated key=value syntax
+        let cfg =
+            TonemapConfig::parse_arg("primaries=9 transfer=16 matrix=0 full_range=true nits=1000")
+                .unwrap();
+        assert_eq!(cfg.cicp, CicpOverride::from_cicp(Cicp::BT2020_PQ));
+
+        // Partial override of individual fields
+        let partial = TonemapConfig::parse_arg("transfer=18,full_range=false").unwrap();
+        assert_eq!(
+            partial.cicp.resolve(Some(Cicp::BT2020_PQ), Cicp::BT2020_PQ),
+            Cicp { primaries: 9, transfer: 18, matrix: 0, full_range: false }
+        );
+
+        // Display P3 HLG (12-18) is now supported
+        let p3_hlg = TonemapConfig::parse_arg("cicp=12:18:0:1").unwrap();
+        assert_eq!(p3_hlg.cicp, CicpOverride::from_cicp(Cicp::DISPLAY_P3_HLG));
+
+        // Non-RGB matrix must fail at parse time
+        assert!(TonemapConfig::parse_arg("matrix=9").is_err());
+        assert!(TonemapConfig::parse_arg("cicp=9,16,9,1").is_err());
+    }
+
+    #[test]
+    fn tonemap_auto_detects_source_cicp_and_retags_srgb() {
+        let mut pq_img = make_rgb16_image([40_000, 28_000, 16_000], Some(Cicp::BT2020_PQ));
+        let mut hlg_img = make_rgb16_image([40_000, 28_000, 16_000], Some(Cicp::BT2020_HLG));
+
+        let cfg = TonemapConfig::default();
+        tonemap(&mut pq_img, &cfg).unwrap();
+        tonemap(&mut hlg_img, &cfg).unwrap();
+
+        // PQ and HLG EOTFs are dramatically different -> auto-detected outputs must differ.
+        assert_ne!(pq_img.pixels.to_rgb16().as_raw(), hlg_img.pixels.to_rgb16().as_raw());
+        // After tone-mapping to SDR, metadata is retagged to sRGB and stale ICC is cleared.
+        assert_eq!(pq_img.cicp, Some(Cicp::SRGB));
+        assert!(pq_img.icc.is_none());
+        assert_eq!(hlg_img.cicp, Some(Cicp::SRGB));
+        assert!(hlg_img.icc.is_none());
+    }
+
+    #[test]
+    fn tonemap_override_beats_detected_cicp() {
+        let mut detected_pq = make_rgb16_image([40_000, 28_000, 16_000], Some(Cicp::BT2020_PQ));
+        let mut overridden_to_pq =
+            make_rgb16_image([40_000, 28_000, 16_000], Some(Cicp::BT2020_HLG));
+
+        tonemap(&mut detected_pq, &TonemapConfig::default()).unwrap();
+        let override_cfg =
+            TonemapConfig::parse_arg("primaries=9 transfer=16 matrix=0 full_range=true").unwrap();
+        tonemap(&mut overridden_to_pq, &override_cfg).unwrap();
+
+        assert_eq!(
+            detected_pq.pixels.to_rgb16().as_raw(),
+            overridden_to_pq.pixels.to_rgb16().as_raw()
+        );
+    }
+
+    #[test]
+    fn tonemap_supports_display_p3_hlg() {
+        let mut img = make_rgb16_image([45_000, 30_000, 15_000], Some(Cicp::DISPLAY_P3_HLG));
+        tonemap(&mut img, &TonemapConfig::default()).unwrap();
+        assert_eq!(img.cicp, Some(Cicp::SRGB));
+    }
 }

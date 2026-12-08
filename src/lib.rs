@@ -11,6 +11,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod arg_parse_err;
 mod arg_parsers;
 pub mod args;
+pub mod cicp;
 mod decode;
 mod encode;
 mod encoders;

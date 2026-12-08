@@ -97,13 +97,15 @@ pub fn encode_sequence(
         exif: Option<Vec<u8>>,
         xmp: Option<Vec<u8>>,
         icc: Option<Vec<u8>>,
+        cicp: Option<crate::cicp::Cicp>,
     }
     let mut saved: Vec<SavedMetadata> = Vec::with_capacity(images.len());
     for img in images.iter_mut() {
         let exif = if modifiers.strip.exif { std::mem::take(&mut img.exif) } else { None };
         let xmp = if modifiers.strip.xmp { std::mem::take(&mut img.xmp) } else { None };
         let icc = if modifiers.strip.icc { std::mem::take(&mut img.icc) } else { None };
-        saved.push(SavedMetadata { exif, xmp, icc });
+        let cicp = if modifiers.strip.cicp { std::mem::take(&mut img.cicp) } else { None };
+        saved.push(SavedMetadata { exif, xmp, icc, cicp });
     }
 
     let result = encode_sequence_inner(images, location, resolved, is_apng, modifiers);
@@ -117,6 +119,9 @@ pub fn encode_sequence(
         }
         if meta.icc.is_some() {
             img.icc = meta.icc;
+        }
+        if meta.cicp.is_some() {
+            img.cicp = meta.cicp;
         }
     }
 
@@ -190,6 +195,7 @@ pub fn encode(
     let mut exif = None;
     let mut xmp = None;
     let mut icc = None;
+    let mut cicp = None;
     if modifiers.strip.exif {
         exif = std::mem::take(&mut image.exif);
     }
@@ -198,6 +204,9 @@ pub fn encode(
     }
     if modifiers.strip.icc {
         icc = std::mem::take(&mut image.icc);
+    }
+    if modifiers.strip.cicp {
+        cicp = std::mem::take(&mut image.cicp);
     }
 
     // run the actual encoding function
@@ -212,6 +221,9 @@ pub fn encode(
     }
     if icc.is_some() {
         image.icc = icc;
+    }
+    if cicp.is_some() {
+        image.cicp = cicp;
     }
 
     result
@@ -366,6 +378,7 @@ mod tests {
                 br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF></rdf:RDF></x:xmpmeta>"#.to_vec(),
             ),
             icc: Some(vec![4, 5, 6]),
+            cicp: None,
             pixels: DynamicImage::new_luma8(2, 2),
             properties: InputProperties {
                 filename: "input.jpg".into(),
@@ -415,6 +428,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba(rgba))),
             properties: InputProperties {
                 filename: "frame.png".into(),

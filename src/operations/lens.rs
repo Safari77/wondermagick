@@ -685,6 +685,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(buf),
             properties: InputProperties {
                 filename: "lens.png".into(),
@@ -829,6 +830,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba16(buf),
             properties: InputProperties {
                 filename: "16bit.png".into(),
@@ -992,6 +994,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba16(buf16),
             properties: InputProperties {
                 filename: "vig16.png".into(),

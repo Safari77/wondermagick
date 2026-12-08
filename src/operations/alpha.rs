@@ -852,6 +852,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba(px))),
             properties: InputProperties {
                 filename: "a.png".into(),
@@ -929,6 +930,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(buf),
             properties: InputProperties {
                 filename: "t.png".into(),

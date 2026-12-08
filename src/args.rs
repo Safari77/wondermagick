@@ -53,6 +53,7 @@ pub enum Arg {
     AutoOrient,
     Bm3d,
     Bm3dDeb,
+    Cicp,
     Colorspace,
     Combine,
     Crop,
@@ -184,6 +185,7 @@ impl Arg {
             Arg::AutoOrient => false,
             Arg::Bm3d => true,
             Arg::Bm3dDeb => true,
+            Arg::Cicp => matches!(sign, ArgSign::Minus),
             Arg::Colorspace => true,
             Arg::Combine => matches!(sign, ArgSign::Plus),
             Arg::Crop => true,
@@ -317,6 +319,9 @@ impl Arg {
             Arg::Bm3dDeb => {
                 "apply BM3D deblurring in Oklab lightness (use 'default' or sigma,patch_size,step_size,search_window,max_matches,psf[,reg_ri[,reg_rwi[,deringing]]], for example 0,8,3,48,32,gauss:1.2)"
             }
+            Arg::Cicp => {
+                "override image cICP color metadata (-cicp primaries=9,transfer=16,matrix=0,full_range=true | 9,16,0,1 | srgb|bt2020-pq|bt2020-hlg|display-p3|display-p3-pq|display-p3-hlg | auto; +cicp clears cICP)"
+            }
             Arg::Colorspace => "specify the colorspace of created images",
             Arg::Combine => "create an image channel by channel from separate greyscale inputs",
             Arg::Crop => "cut out a rectangular region of the image",
@@ -382,7 +387,7 @@ impl Arg {
                 "create a canvas of given size filled with a solid color or gradient (format: [size:WxH,]solid|linear|radial,mesh,coons,voronoi,fbm,flow,lowpoly,flame — for linear,radial,coons also cubic-bezier CSS easing is supported: ease:x1:y1:x2:y2)"
             }
             Arg::Tonemap => {
-                "tonemap HDR image to SDR (use 'default' or cicp=9,16,0,1,nits=1000,tonemapping=rec2408)"
+                "tonemap HDR image to SDR (auto-detects cICP from PNG/AVIF/JPEG; override via cicp=9,16,0,1 or primaries=9,transfer=16,matrix=0,full_range=true, nits=1000, tonemapping=itu2408)"
             }
             Arg::BrightnessContrast => {
                 "improve brightness / contrast of the image (format: brightness[xcontrast][%], range -100..100)"

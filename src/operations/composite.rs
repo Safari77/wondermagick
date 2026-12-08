@@ -1283,6 +1283,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba(rgba))),
             properties: InputProperties {
                 filename: "layer.png".into(),
@@ -1367,6 +1368,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(mask_buf),
             properties: InputProperties {
                 filename: "mask.png".into(),
@@ -1655,6 +1657,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba16(ImageBuffer::from_pixel(
                 4,
                 4,
@@ -1671,6 +1674,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba16(ImageBuffer::from_pixel(
                 4,
                 4,

@@ -88,6 +88,7 @@ pub fn combine(
         exif: core::mem::take(&mut first.exif),
         xmp: core::mem::take(&mut first.xmp),
         icc: core::mem::take(&mut first.icc),
+        cicp: first.cicp,
         pixels,
         properties: first.properties.clone(),
         animation: first.animation,

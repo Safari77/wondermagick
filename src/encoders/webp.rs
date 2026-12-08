@@ -298,6 +298,7 @@ mod tests {
                 br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF></rdf:RDF></x:xmpmeta>"#.to_vec(),
             ),
             icc: Some(vec![4, 5, 6]),
+            cicp: None,
             pixels: DynamicImage::new_rgba8(2, 2),
             properties: InputProperties {
                 filename: "input.webp".into(),

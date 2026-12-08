@@ -79,7 +79,7 @@ impl BuiltinProfile {
     }
 
     fn build(&self) -> Result<(ColorProfile, Vec<u8>), MagickError> {
-        let profile = match self {
+        let mut profile = match self {
             Self::Srgb => ColorProfile::new_srgb(),
             Self::DisplayP3 => ColorProfile::new_display_p3(),
             Self::AdobeRgb => ColorProfile::new_adobe_rgb(),
@@ -87,6 +87,10 @@ impl BuiltinProfile {
             Self::ProPhotoRgb => ColorProfile::new_pro_photo_rgb(),
             Self::Gray => ColorProfile::new_gray_with_gamma(2.2),
         };
+        if let Some(ref mut cicp) = profile.cicp {
+            cicp.matrix_coefficients = moxcms::MatrixCoefficients::Identity;
+            cicp.full_range = true;
+        }
         let bytes = profile
             .encode()
             .map_err(|e| wm_err!("failed to encode built-in ICC profile {:?}: {e}", self))?;
@@ -147,24 +151,27 @@ pub struct StripProfileConfig {
     pub strip_icc: bool,
     pub strip_exif: bool,
     pub strip_xmp: bool,
+    pub strip_cicp: bool,
 }
 
 impl StripProfileConfig {
-    /// Parses ImageMagick `+profile` selectors such as `*`, `icc`, `exif,xmp`, or `!icc,*`.
+    /// Parses ImageMagick `+profile` selectors such as `*`, `icc`, `cicp`, `exif,xmp`, or `!icc,*`.
     pub fn parse_arg(s: &str) -> Result<Self, ArgParseErr> {
         let trimmed = s.trim();
         if trimmed.is_empty() {
             return Err(ArgParseErr::with_msg(
-                "+profile requires a profile selector (e.g. '*', 'icc', '!icc,*')",
+                "+profile requires a profile selector (e.g. '*', 'icc', 'cicp', '!icc,*')",
             ));
         }
 
         let mut strip_icc = false;
         let mut strip_exif = false;
         let mut strip_xmp = false;
+        let mut strip_cicp = false;
         let mut keep_icc = false;
         let mut keep_exif = false;
         let mut keep_xmp = false;
+        let mut keep_cicp = false;
 
         for token in trimmed.split(',') {
             let tok = token.trim();
@@ -181,10 +188,12 @@ impl StripProfileConfig {
                         keep_icc = true;
                         keep_exif = true;
                         keep_xmp = true;
+                        keep_cicp = true;
                     } else {
                         strip_icc = true;
                         strip_exif = true;
                         strip_xmp = true;
+                        strip_cicp = true;
                     }
                 }
                 "icc" | "icm" => {
@@ -208,12 +217,19 @@ impl StripProfileConfig {
                         strip_xmp = true;
                     }
                 }
+                "cicp" => {
+                    if negated {
+                        keep_cicp = true;
+                    } else {
+                        strip_cicp = true;
+                    }
+                }
                 // Silently accept other ImageMagick profile names (e.g. iptc, 8bim) as no-ops
                 // since wondermagick does not store those metadata blocks.
                 "iptc" | "8bim" | "app1" => {}
                 other => {
                     return Err(ArgParseErr::with_msg(format!(
-                        "unsupported profile selector `{other}` (expected: *, icc, icm, exif, xmp)"
+                        "unsupported profile selector `{other}` (expected: *, icc, icm, cicp, exif, xmp)"
                     )));
                 }
             }
@@ -223,6 +239,7 @@ impl StripProfileConfig {
             strip_icc: strip_icc && !keep_icc,
             strip_exif: strip_exif && !keep_exif,
             strip_xmp: strip_xmp && !keep_xmp,
+            strip_cicp: strip_cicp && !keep_cicp,
         })
     }
 }
@@ -236,6 +253,9 @@ pub fn strip_profile(image: &mut Image, config: &StripProfileConfig) -> Result<(
     }
     if config.strip_xmp {
         image.xmp = None;
+    }
+    if config.strip_cicp {
+        image.cicp = None;
     }
     Ok(())
 }
@@ -340,6 +360,7 @@ pub fn apply_profile(image: &mut Image, config: &ProfileConfig) -> Result<(), Ma
 
     let Some(src_bytes) = image.icc.as_deref() else {
         // No embedded profile yet: assign the profile without transforming pixels.
+        image.cicp = crate::cicp::detect_cicp_from_icc(&dst_bytes, false);
         image.icc = Some(dst_bytes);
         return Ok(());
     };
@@ -407,6 +428,7 @@ pub fn apply_profile(image: &mut Image, config: &ProfileConfig) -> Result<(), Ma
     let width = image.pixels.width() as usize;
     let height = image.pixels.height() as usize;
     if width == 0 || height == 0 {
+        image.cicp = crate::cicp::detect_cicp_from_icc(&dst_bytes, false);
         image.icc = Some(dst_bytes);
         return Ok(());
     }
@@ -628,6 +650,7 @@ pub fn apply_profile(image: &mut Image, config: &ProfileConfig) -> Result<(), Ma
     };
 
     image.pixels = converted;
+    image.cicp = crate::cicp::detect_cicp_from_icc(&dst_bytes, false);
     image.icc = Some(dst_bytes);
     image.set_color_type_from_pixels();
     Ok(())
@@ -649,6 +672,7 @@ mod tests {
             exif: Some(vec![1, 2, 3]),
             xmp: Some(vec![4, 5, 6]),
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(buf),
             properties: InputProperties {
                 filename: "test.png".into(),
@@ -707,6 +731,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba16(buf),
             properties: InputProperties {
                 filename: "test16.png".into(),

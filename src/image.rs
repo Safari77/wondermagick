@@ -1,6 +1,8 @@
 use image::{DynamicImage, ExtendedColorType, ImageFormat};
 use std::ffi::OsString;
 
+use crate::cicp::Cicp;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameMeta {
     /// Delay before advancing to the next frame, in milliseconds (default 100ms = 10 centiseconds).
@@ -29,6 +31,7 @@ pub struct Image {
     pub exif: Option<Vec<u8>>,
     pub xmp: Option<Vec<u8>>,
     pub icc: Option<Vec<u8>>,
+    pub cicp: Option<Cicp>,
     pub pixels: DynamicImage,
     pub properties: InputProperties,
     pub animation: FrameMeta,

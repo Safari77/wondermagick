@@ -275,6 +275,8 @@ fn decode_reader_sequence(
             #[cfg(not(feature = "webp"))]
             let (exif, xmp, icc) = (None, None, None);
 
+            let cicp = crate::cicp::detect_cicp(bytes, resolved_format, icc.as_deref());
+
             return Ok(decoded_frames
                 .into_iter()
                 .map(|frame| {
@@ -286,6 +288,7 @@ fn decode_reader_sequence(
                         exif: exif.clone(),
                         xmp: xmp.clone(),
                         icc: icc.clone(),
+                        cicp,
                         pixels,
                         properties: InputProperties { filename: filename.clone(), color_type },
                         animation: FrameMeta {
@@ -312,6 +315,7 @@ fn decode_reader_sequence(
     let exif = metadata.exif_metadata().unwrap_or(None);
     let xmp = metadata.xmp_metadata().unwrap_or(None);
     let icc = metadata.icc_profile().unwrap_or(None);
+    let cicp = crate::cicp::detect_cicp(bytes, resolved_format, icc.as_deref());
     let color_type =
         metadata.attributes().original_color_type.unwrap_or_else(|| pixels.color().into());
     let delay_ms = metadata.attributes().delay.map(delay_to_ms).filter(|&ms| ms > 0).unwrap_or(100);
@@ -320,6 +324,7 @@ fn decode_reader_sequence(
         exif,
         xmp,
         icc,
+        cicp,
         pixels,
         properties: InputProperties { filename, color_type },
         animation: FrameMeta { delay_ms, loop_count: None },
@@ -361,6 +366,11 @@ fn decode_png_or_apng(
     let exif = base.as_ref().and_then(|v| v.first()).and_then(|m| m.exif.clone());
     let xmp = base.as_ref().and_then(|v| v.first()).and_then(|m| m.xmp.clone());
     let icc = base.as_ref().and_then(|v| v.first()).and_then(|m| m.icc.clone());
+    let cicp = base
+        .as_ref()
+        .and_then(|v| v.first())
+        .and_then(|m| m.cicp)
+        .or_else(|| crate::cicp::detect_png_cicp(bytes, icc.as_deref()));
     let filename = location.to_filename();
 
     Ok(decoded_frames
@@ -374,6 +384,7 @@ fn decode_png_or_apng(
                 exif: exif.clone(),
                 xmp: xmp.clone(),
                 icc: icc.clone(),
+                cicp,
                 pixels,
                 properties: InputProperties { filename: filename.clone(), color_type },
                 animation: FrameMeta {
@@ -458,6 +469,7 @@ fn decode_tiff_pages(
         let exif = metadata.exif_metadata().unwrap_or(None);
         let xmp = metadata.xmp_metadata().unwrap_or(None);
         let icc = metadata.icc_profile().unwrap_or(None);
+        let cicp = icc.as_deref().and_then(|p| crate::cicp::detect_cicp_from_icc(p, false));
         let color_type =
             metadata.attributes().original_color_type.unwrap_or_else(|| pixels.color().into());
         pages.push(Image {
@@ -465,6 +477,7 @@ fn decode_tiff_pages(
             exif,
             xmp,
             icc,
+            cicp,
             pixels,
             properties: InputProperties { filename: location.to_filename(), color_type },
             animation: FrameMeta::default(),
@@ -611,11 +624,13 @@ fn decode_jpeg2000(
     };
 
     let color_type = pixels.color().into();
+    let cicp = icc.as_deref().and_then(|p| crate::cicp::detect_cicp_from_icc(p, false));
     Ok(Image {
         format: None,
         exif: None,
         xmp: None,
         icc,
+        cicp,
         pixels,
         properties: InputProperties { filename: location.to_filename(), color_type },
         animation: FrameMeta::default(),
@@ -769,6 +784,7 @@ fn decode_svg(
         exif: None,
         xmp: None,
         icc: None,
+        cicp: None,
         pixels,
         properties: InputProperties { filename: location.to_filename(), color_type },
         animation: FrameMeta::default(),
@@ -781,6 +797,7 @@ pub fn blank_image(location: &Location) -> Image {
         exif: None,
         icc: None,
         xmp: None,
+        cicp: None,
         pixels: DynamicImage::new_rgb8(1, 1),
         properties: InputProperties {
             filename: location.to_filename(),
@@ -1055,5 +1072,271 @@ mod svg_tests {
             transition_pixels <= 3,
             "expected razor-sharp vector edge (<=3 transition px), got {transition_pixels}"
         );
+    }
+}
+
+#[cfg(test)]
+mod cicp_decode_tests {
+    use super::*;
+    use crate::cicp::Cicp;
+    use crate::plan::Modifiers;
+    use image::{ImageBuffer, ImageEncoder};
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn decode_png_detects_cicp_chunk_and_iccp_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. PNG carrying an explicit cICP chunk (BT.2020 PQ, full range).
+        let mut hdr_img = Image {
+            format: Some(ImageFormat::Png),
+            exif: None,
+            xmp: None,
+            icc: None,
+            cicp: Some(Cicp::BT2020_PQ),
+            pixels: DynamicImage::ImageRgb16(ImageBuffer::from_pixel(
+                4,
+                4,
+                image::Rgb([32000u16, 20000, 10000]),
+            )),
+            properties: InputProperties {
+                filename: "hdr.png".into(),
+                color_type: image::ExtendedColorType::Rgb16,
+            },
+            animation: FrameMeta::default(),
+        };
+        let png_path = dir.path().join("hdr_cicp.png");
+        crate::encode::encode(
+            &mut hdr_img,
+            &Location::Path(png_path.clone()),
+            Some(FileFormat::Format(ImageFormat::Png)),
+            &Modifiers::default(),
+        )
+        .unwrap();
+
+        let decoded = decode(&Location::Path(png_path), None).unwrap();
+        assert_eq!(decoded.cicp, Some(Cicp::BT2020_PQ));
+
+        // 2. PNG with narrow-range cICP chunk (BT.2020 HLG, narrow range).
+        let narrow = Cicp { primaries: 9, transfer: 18, matrix: 0, full_range: false };
+        hdr_img.cicp = Some(narrow);
+        let narrow_path = dir.path().join("hdr_narrow.png");
+        crate::encode::encode(
+            &mut hdr_img,
+            &Location::Path(narrow_path.clone()),
+            Some(FileFormat::Format(ImageFormat::Png)),
+            &Modifiers::default(),
+        )
+        .unwrap();
+        let decoded_narrow = decode(&Location::Path(narrow_path), None).unwrap();
+        assert_eq!(decoded_narrow.cicp, Some(narrow));
+
+        // 3. PNG with no cICP chunk but an iCCP chunk containing a BT.2020 PQ ICC v4.4 profile.
+        let pq_icc = Cicp::BT2020_PQ.to_moxcms_profile().unwrap().encode().unwrap();
+        let mut iccp_bytes = Vec::new();
+        let mut png_enc = image::codecs::png::PngEncoder::new(&mut iccp_bytes);
+        png_enc.set_icc_profile(pq_icc).unwrap();
+        hdr_img.pixels.write_with_encoder(png_enc).unwrap();
+        let iccp_path = dir.path().join("hdr_iccp.png");
+        std::fs::write(&iccp_path, &iccp_bytes).unwrap();
+        let decoded_iccp = decode(&Location::Path(iccp_path), None).unwrap();
+        assert_eq!(decoded_iccp.cicp, Some(Cicp::BT2020_PQ));
+    }
+
+    #[cfg(feature = "jpeg")]
+    #[test]
+    fn decode_jpeg_detects_cicp_from_icc_and_matrix_trc() {
+        let dir = tempfile::tempdir().unwrap();
+        let rgb =
+            DynamicImage::ImageRgb8(ImageBuffer::from_pixel(8, 8, image::Rgb([180u8, 120, 60])));
+
+        // 1. JPEG with ICC v4.4 cicp tag (BT.2020 PQ).
+        let pq_icc = Cicp::BT2020_PQ.to_moxcms_profile().unwrap().encode().unwrap();
+        let mut jpg_bytes = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg_bytes, 90);
+        enc.set_icc_profile(pq_icc).unwrap();
+        rgb.write_with_encoder(enc).unwrap();
+        let jpg_path = dir.path().join("hdr_pq.jpg");
+        std::fs::write(&jpg_path, &jpg_bytes).unwrap();
+
+        let decoded = decode(&Location::Path(jpg_path), None).unwrap();
+        assert_eq!(decoded.cicp, Some(Cicp::BT2020_PQ));
+        // Direct raw-byte JPEG APP2 extraction without pre-extracted ICC must agree.
+        assert_eq!(crate::cicp::detect_jpeg_cicp(&jpg_bytes, None), Some(Cicp::BT2020_PQ));
+
+        // 2. JPEG with Display P3 ICC profile lacking an explicit cicp tag (matrix+TRC fallback).
+        let mut p3_profile = moxcms::ColorProfile::new_display_p3();
+        p3_profile.cicp = None;
+        let p3_icc = p3_profile.encode().unwrap();
+        let mut p3_jpg_bytes = Vec::new();
+        let mut enc2 = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut p3_jpg_bytes, 90);
+        enc2.set_icc_profile(p3_icc).unwrap();
+        rgb.write_with_encoder(enc2).unwrap();
+        let p3_path = dir.path().join("p3_no_cicp_tag.jpg");
+        std::fs::write(&p3_path, &p3_jpg_bytes).unwrap();
+
+        let decoded_p3 = decode(&Location::Path(p3_path), None).unwrap();
+        assert_eq!(decoded_p3.cicp, Some(Cicp::DISPLAY_P3));
+    }
+
+    #[cfg(feature = "avif")]
+    #[test]
+    fn decode_avif_detects_cicp_from_real_and_nclx_patched_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let rgb =
+            DynamicImage::ImageRgb8(ImageBuffer::from_pixel(8, 8, image::Rgb([200u8, 120, 40])));
+
+        let mut avif_bytes = Vec::new();
+        let enc = image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut avif_bytes, 10, 80);
+        rgb.write_with_encoder(enc).unwrap();
+
+        // 1. Real sRGB AVIF produced by AvifEncoder -> detects sRGB (1, 13, 0, true) from AV1 OBU.
+        let srgb_path = dir.path().join("srgb.avif");
+        std::fs::write(&srgb_path, &avif_bytes).unwrap();
+        let decoded = decode(&Location::Path(srgb_path), None).unwrap();
+        assert_eq!(decoded.cicp, Some(Cicp::SRGB));
+
+        // 2. Real YCbCr BT.709-matrix AVIF produced by AvifEncoder -> sRGB primaries/transfer (1, 13)
+        //    from AV1 OBU, normalized to RGB identity matrix=0 full_range=true after decode.
+        let mut bt709_bytes = Vec::new();
+        let enc709 =
+            image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut bt709_bytes, 10, 80)
+                .with_colorspace(image::codecs::avif::ColorSpace::Bt709);
+        rgb.write_with_encoder(enc709).unwrap();
+        let bt709_path = dir.path().join("bt709.avif");
+        std::fs::write(&bt709_path, &bt709_bytes).unwrap();
+        let decoded709 = decode(&Location::Path(bt709_path), None).unwrap();
+        assert_eq!(decoded709.cicp, Some(Cicp::SRGB));
+
+        // 3. Real AVIF with an `nclx` colr box specifying BT.2020 PQ (9, 16, matrix=9, narrow).
+        //    Verify `decode` detects `primaries=9, transfer=16, matrix=0, full_range=true`.
+        let hdr_avif = inject_nclx_colr_into_avif(&avif_bytes, 9, 16, 9, false);
+        let hdr_path = dir.path().join("hdr_pq.avif");
+        std::fs::write(&hdr_path, &hdr_avif).unwrap();
+        let decoded_hdr = decode(&Location::Path(hdr_path), None).unwrap();
+        assert_eq!(decoded_hdr.cicp, Some(Cicp::BT2020_PQ));
+    }
+
+    /// Inserts a `colr` (`nclx`) property into an AVIF's `ipco` box, associates it with item 1
+    /// in `ipma`, and shifts the `iloc` extent offset so the resulting file remains a valid AVIF
+    /// decodable by `AvifDecoder`.
+    #[cfg(feature = "avif")]
+    fn inject_nclx_colr_into_avif(
+        avif: &[u8],
+        primaries: u16,
+        transfer: u16,
+        matrix: u16,
+        full_range: bool,
+    ) -> Vec<u8> {
+        let mut colr = Vec::with_capacity(19);
+        colr.extend_from_slice(&19u32.to_be_bytes());
+        colr.extend_from_slice(b"colr");
+        colr.extend_from_slice(b"nclx");
+        colr.extend_from_slice(&primaries.to_be_bytes());
+        colr.extend_from_slice(&transfer.to_be_bytes());
+        colr.extend_from_slice(&matrix.to_be_bytes());
+        colr.push(if full_range { 0x80 } else { 0x00 });
+
+        let read_u32 = |buf: &[u8], off: usize| {
+            u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize
+        };
+        let write_u32 = |buf: &mut [u8], off: usize, val: usize| {
+            buf[off..off + 4].copy_from_slice(&(val as u32).to_be_bytes());
+        };
+
+        let find_box = |buf: &[u8], start: usize, end: usize, tag: &[u8; 4]| -> usize {
+            let mut pos = start;
+            while pos + 8 <= end {
+                let sz = read_u32(buf, pos);
+                if &buf[pos + 4..pos + 8] == tag {
+                    return pos;
+                }
+                pos += sz;
+            }
+            panic!("missing ISO box {:?}", std::str::from_utf8(tag));
+        };
+
+        let mut out = avif.to_vec();
+        let meta_pos = find_box(&out, 0, out.len(), b"meta");
+        let meta_end = meta_pos + read_u32(&out, meta_pos);
+        let iprp_pos = find_box(&out, meta_pos + 12, meta_end, b"iprp");
+        let iprp_end = iprp_pos + read_u32(&out, iprp_pos);
+        let ipco_pos = find_box(&out, iprp_pos + 8, iprp_end, b"ipco");
+        let ipco_size = read_u32(&out, ipco_pos);
+        let ipco_end = ipco_pos + ipco_size;
+
+        // Count existing properties inside `ipco` to determine the 1-based index of our new `colr`.
+        let mut prop_count = 0u8;
+        let mut p = ipco_pos + 8;
+        while p + 8 <= ipco_end {
+            prop_count += 1;
+            p += read_u32(&out, p);
+        }
+        let new_prop_index = prop_count + 1;
+
+        // Insert `colr` at the end of `ipco` and grow `ipco`, `iprp`, `meta` by 19 bytes.
+        out.splice(ipco_end..ipco_end, colr);
+        let mut delta = 19usize;
+        write_u32(&mut out, ipco_pos, ipco_size + delta);
+        let new_iprp_size = read_u32(&out, iprp_pos) + delta;
+        write_u32(&mut out, iprp_pos, new_iprp_size);
+        let new_meta_size = read_u32(&out, meta_pos) + delta;
+        write_u32(&mut out, meta_pos, new_meta_size);
+
+        // Append `new_prop_index` to item 1's association list in `ipma` (version 0, flags 0).
+        let ipma_pos = find_box(&out, iprp_pos + 8, iprp_pos + new_iprp_size, b"ipma");
+        let ipma_size = read_u32(&out, ipma_pos);
+        let assoc_count_pos = ipma_pos + 18; // header(8) + ver/flags(4) + entry_cnt(4) + item_id(2)
+        let assoc_count = out[assoc_count_pos];
+        out[assoc_count_pos] = assoc_count + 1;
+        let insert_at = assoc_count_pos + 1 + usize::from(assoc_count);
+        out.insert(insert_at, new_prop_index);
+        delta += 1;
+        write_u32(&mut out, ipma_pos, ipma_size + 1);
+        write_u32(&mut out, iprp_pos, new_iprp_size + 1);
+        write_u32(&mut out, meta_pos, new_meta_size + 1);
+
+        // Update the `iloc` extent offset (file shifted by `delta` bytes before `mdat`).
+        let meta_end = meta_pos + read_u32(&out, meta_pos);
+        let iloc_pos = find_box(&out, meta_pos + 12, meta_end, b"iloc");
+        let version = out[iloc_pos + 8];
+        let offset_size = (out[iloc_pos + 12] >> 4) as usize;
+        let length_size = (out[iloc_pos + 12] & 0x0F) as usize;
+        let base_offset_size = (out[iloc_pos + 13] >> 4) as usize;
+        let index_size =
+            if version == 1 || version == 2 { (out[iloc_pos + 13] & 0x0F) as usize } else { 0 };
+        let mut pos = iloc_pos + 14;
+        let item_count = if version < 2 {
+            let v = u16::from_be_bytes([out[pos], out[pos + 1]]) as usize;
+            pos += 2;
+            v
+        } else {
+            let v = read_u32(&out, pos);
+            pos += 4;
+            v
+        };
+        for _ in 0..item_count {
+            pos += if version < 2 { 2 } else { 4 }; // item_id
+            if version == 1 || version == 2 {
+                pos += 2; // construction_method
+            }
+            pos += 2; // data_reference_index
+            pos += base_offset_size;
+            let ext_cnt = u16::from_be_bytes([out[pos], out[pos + 1]]) as usize;
+            pos += 2;
+            for _ in 0..ext_cnt {
+                pos += index_size;
+                if offset_size == 4 {
+                    let old_off = read_u32(&out, pos);
+                    write_u32(&mut out, pos, old_off + delta);
+                } else if offset_size == 8 {
+                    let old_off = u64::from_be_bytes(out[pos..pos + 8].try_into().unwrap());
+                    out[pos..pos + 8].copy_from_slice(&(old_off + delta as u64).to_be_bytes());
+                }
+                pos += offset_size + length_size;
+            }
+        }
+
+        out
     }
 }

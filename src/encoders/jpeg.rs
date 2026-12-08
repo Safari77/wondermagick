@@ -2,10 +2,11 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::str::FromStr;
 
-use image::DynamicImage;
 use image::codecs::jpeg::{ChromaSubsampling, JpegEncoder, PixelDensity, PixelDensityUnit};
+use image::{DynamicImage, ImageEncoder};
 
 use crate::arg_parsers::{DensityUnits, SamplingFactor};
+use crate::cicp::Cicp;
 use crate::encoders::common::{optimize_pixel_format, write_metadata};
 use crate::{error::MagickError, image::Image, plan::Modifiers, wm_err, wm_try};
 
@@ -64,6 +65,17 @@ pub fn encode<W: Write>(
     }
 
     write_metadata(&mut encoder, image);
+    // When no ICC profile is attached but non-sRGB cICP metadata is present (e.g. from an HDR
+    // PNG/AVIF or an explicit -cicp override), synthesize a matching ICC v4.4 profile with a
+    // `cicp` tag so JPEG preserves the color space.
+    if image.icc.is_none()
+        && let Some(cicp) = image.cicp
+        && cicp != Cicp::SRGB
+        && let Ok(profile) = cicp.to_moxcms_profile()
+        && let Ok(icc_bytes) = profile.encode()
+    {
+        let _ = encoder.set_icc_profile(icc_bytes);
+    }
     let optimized = optimize_pixel_format(&image.pixels);
     // JPEG only supports 8-bit Luma8 and Rgb8 (no alpha, no 16-bit/32F).
     let pixels_to_write: Cow<'_, DynamicImage> = match optimized.as_ref() {

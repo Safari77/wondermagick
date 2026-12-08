@@ -780,6 +780,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(buf),
             properties: InputProperties {
                 filename: "rot.png".into(),
@@ -832,6 +833,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(buf),
             properties: InputProperties {
                 filename: "t.png".into(),
@@ -869,6 +871,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageLuma8(page),
             properties: InputProperties {
                 filename: "doc.png".into(),

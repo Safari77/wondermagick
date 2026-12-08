@@ -139,6 +139,8 @@ pub enum Operation {
     CountColors,
     Fx(FxConfig),
     Canvas(CanvasConfig),
+    SetCicp(crate::cicp::CicpOverride),
+    ClearCicp,
     Tonemap(TonemapConfig),
     BrightnessContrast(BrightnessContrastConfig),
     Gamma(GammaConfig),
@@ -229,6 +231,14 @@ impl Operation {
             Operation::Text(config) => text::render_text(image, config),
             Operation::Fx(config) => fx::fx(image, config),
             Operation::Canvas(config) => crate::operations::canvas(image, config),
+            Operation::SetCicp(ov) => {
+                image.cicp = ov.apply_to_image(image.cicp);
+                Ok(())
+            }
+            Operation::ClearCicp => {
+                image.cicp = None;
+                Ok(())
+            }
             Operation::Tonemap(config) => tonemap::tonemap(image, config),
             Operation::BrightnessContrast(config) => tone::brightness_contrast(image, config),
             Operation::Gamma(config) => tone::gamma(image, config),
@@ -322,6 +332,7 @@ impl Operation {
             CountColors => (),
             Fx(_) => (),
             Canvas(_) => (),
+            SetCicp(_) | ClearCicp => (),
             Tonemap(_) => (),
             BrightnessContrast(_) => (),
             Gamma(_) => (),

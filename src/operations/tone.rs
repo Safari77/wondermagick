@@ -1331,6 +1331,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(img),
             properties: InputProperties {
                 filename: "test.png".into(),
@@ -1350,6 +1351,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(img),
             properties: InputProperties {
                 filename: "test.png".into(),
@@ -1540,6 +1542,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageLuma8(gray),
             properties: InputProperties {
                 filename: "grad.png".into(),
@@ -1563,6 +1566,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageLuma8(GrayImage::from_fn(32, 32, |x, _| {
                 Luma([(100 + x) as u8])
             })),
@@ -1588,6 +1592,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(std::mem::take(&mut rgba)),
             properties: InputProperties {
                 filename: "rgba.png".into(),
@@ -1612,6 +1617,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb16(buf),
             properties: InputProperties {
                 filename: "t16.png".into(),

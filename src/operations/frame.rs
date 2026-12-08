@@ -941,6 +941,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb(fill))),
             properties: InputProperties {
                 filename: "frame.png".into(),
@@ -1010,6 +1011,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgb8(buf),
             properties: InputProperties {
                 filename: "trim.png".into(),
@@ -1036,6 +1038,7 @@ mod tests {
             exif: None,
             xmp: None,
             icc: None,
+            cicp: None,
             pixels: DynamicImage::ImageRgba8(buf),
             properties: InputProperties {
                 filename: "trim_alpha.png".into(),

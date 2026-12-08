@@ -2151,3 +2151,107 @@ fn test_photographic_multi_image_stacking_cli() {
         "both halves must stay sharp: {left_spread}, {right_spread}"
     );
 }
+
+#[test]
+fn cicp_auto_detect_override_and_tonemap_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+
+    // 1. Tag a 16-bit PNG with `-cicp "primaries=9 transfer=16 matrix=0 full_range=true"`
+    //    and verify the output PNG carries the cICP chunk [9, 16, 0, 1].
+    let raw_png = dir.path().join("raw16.png");
+    let tagged_png = dir.path().join("tagged_pq.png");
+    let raw_buf = image::ImageBuffer::from_pixel(8, 8, image::Rgb([42_000u16, 26_000, 14_000]));
+    image::DynamicImage::ImageRgb16(raw_buf).save(&raw_png).unwrap();
+
+    let res_tag = Command::new(binary)
+        .args([
+            raw_png.to_str().unwrap(),
+            "-cicp",
+            "primaries=9 transfer=16 matrix=0 full_range=true",
+            tagged_png.to_str().unwrap(),
+        ])
+        .output()
+        .expect("cicp tag CLI failed");
+    assert!(res_tag.status.success(), "stderr: {}", String::from_utf8_lossy(&res_tag.stderr));
+
+    let tagged_bytes = std::fs::read(&tagged_png).unwrap();
+    assert_eq!(
+        wondermagick::cicp::detect_png_cicp(&tagged_bytes, None),
+        Some(wondermagick::cicp::Cicp::BT2020_PQ)
+    );
+
+    // 2. Partial `-cicp transfer=18` overrides only transfer on the auto-detected PQ PNG -> HLG.
+    let hlg_png = dir.path().join("tagged_hlg.png");
+    let res_partial = Command::new(binary)
+        .args([tagged_png.to_str().unwrap(), "-cicp", "transfer=18", hlg_png.to_str().unwrap()])
+        .output()
+        .expect("cicp partial override CLI failed");
+    assert!(
+        res_partial.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&res_partial.stderr)
+    );
+    let hlg_bytes = std::fs::read(&hlg_png).unwrap();
+    assert_eq!(
+        wondermagick::cicp::detect_png_cicp(&hlg_bytes, None),
+        Some(wondermagick::cicp::Cicp::BT2020_HLG)
+    );
+
+    // 3. `+cicp` clears cICP metadata from the output PNG.
+    let cleared_png = dir.path().join("cleared.png");
+    let res_clear = Command::new(binary)
+        .args([tagged_png.to_str().unwrap(), "+cicp", cleared_png.to_str().unwrap()])
+        .output()
+        .expect("+cicp CLI failed");
+    assert!(res_clear.status.success(), "stderr: {}", String::from_utf8_lossy(&res_clear.stderr));
+    let cleared_bytes = std::fs::read(&cleared_png).unwrap();
+    assert_eq!(wondermagick::cicp::detect_png_cicp(&cleared_bytes, None), None);
+
+    // 4. `-tonemap default` auto-detects PQ vs HLG from the PNG cICP chunks, while
+    //    `-tonemap "primaries=9 transfer=16 matrix=0 full_range=true"` overrides HLG back to PQ.
+    let tm_pq_out = dir.path().join("tm_pq.png");
+    let tm_hlg_out = dir.path().join("tm_hlg.png");
+    let tm_override_out = dir.path().join("tm_override.png");
+
+    for (src, arg, dst) in [
+        (&tagged_png, "default", &tm_pq_out),
+        (&hlg_png, "default", &tm_hlg_out),
+        (&hlg_png, "primaries=9 transfer=16 matrix=0 full_range=true", &tm_override_out),
+    ] {
+        let res = Command::new(binary)
+            .args([src.to_str().unwrap(), "-tonemap", arg, dst.to_str().unwrap()])
+            .output()
+            .expect("tonemap CLI failed");
+        assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    }
+
+    let px_pq = image::open(&tm_pq_out).unwrap().to_rgb16();
+    let px_hlg = image::open(&tm_hlg_out).unwrap().to_rgb16();
+    let px_override = image::open(&tm_override_out).unwrap().to_rgb16();
+    assert_ne!(
+        px_pq.as_raw(),
+        px_hlg.as_raw(),
+        "auto-detected PQ vs HLG must produce distinct output"
+    );
+    assert_eq!(
+        px_pq.as_raw(),
+        px_override.as_raw(),
+        "overriding HLG to PQ must match auto-detected PQ output"
+    );
+
+    // 5. JPEG round-trip: `-cicp` writes ICC with cicp tag into JPEG, and reading it back
+    //    auto-detects `primaries=9 transfer=16 matrix=0 full_range=true`.
+    let hdr_jpg = dir.path().join("hdr_pq.jpg");
+    let res_jpg = Command::new(binary)
+        .args([tagged_png.to_str().unwrap(), hdr_jpg.to_str().unwrap()])
+        .output()
+        .expect("PNG -> JPEG with cICP failed");
+    assert!(res_jpg.status.success(), "stderr: {}", String::from_utf8_lossy(&res_jpg.stderr));
+    let jpg_bytes = std::fs::read(&hdr_jpg).unwrap();
+    assert_eq!(
+        wondermagick::cicp::detect_jpeg_cicp(&jpg_bytes, None),
+        Some(wondermagick::cicp::Cicp::BT2020_PQ)
+    );
+}
