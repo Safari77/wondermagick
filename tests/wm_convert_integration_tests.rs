@@ -2024,3 +2024,130 @@ fn test_film_grain_halation_and_orton_cli() {
     }
     assert!(spread > 50_000, "expected noticeable midtone film grain variance, got {spread}");
 }
+
+#[test]
+fn test_photographic_multi_image_stacking_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Exposure fusion (-exposure-fuse) on 16-bit dark + bright brackets.
+    let exp_dark = dir.path().join("exp_dark.png");
+    let exp_bright = dir.path().join("exp_bright.png");
+    let exp_out = dir.path().join("exp_fused.png");
+    let dark_buf = image::ImageBuffer::from_fn(48, 24, |x, _| {
+        if x < 24 {
+            image::Rgb([33000u16, 34000, 36000])
+        } else {
+            image::Rgb([1500u16, 1500, 1500])
+        }
+    });
+    let bright_buf = image::ImageBuffer::from_fn(48, 24, |x, _| {
+        if x < 24 {
+            image::Rgb([65200u16, 65200, 65200])
+        } else {
+            image::Rgb([32000u16, 31000, 29000])
+        }
+    });
+    image::DynamicImage::ImageRgb16(dark_buf).save(&exp_dark).unwrap();
+    image::DynamicImage::ImageRgb16(bright_buf).save(&exp_bright).unwrap();
+
+    let res_ef = Command::new(binary)
+        .args([
+            exp_dark.to_str().unwrap(),
+            exp_bright.to_str().unwrap(),
+            "-exposure-fuse",
+            exp_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("exposure-fuse CLI failed");
+    assert!(res_ef.status.success(), "stderr: {}", String::from_utf8_lossy(&res_ef.stderr));
+    let fused = image::open(&exp_out).expect("open exp_fused.png");
+    let fused16 = fused.as_rgb16().expect("exposure-fuse must preserve 16-bit RGB depth");
+    assert!(
+        (20000..=48000).contains(&fused16.get_pixel(6, 12)[0]),
+        "left window should stay well-exposed, got {}",
+        fused16.get_pixel(6, 12)[0]
+    );
+    assert!(
+        (20000..=45000).contains(&fused16.get_pixel(42, 12)[0]),
+        "right interior should stay well-exposed, got {}",
+        fused16.get_pixel(42, 12)[0]
+    );
+
+    // 2. Median stack (-median-stack) vanishes a moving red tourist across 3 tripod frames.
+    let mut tripod_paths = Vec::new();
+    for f in 0..3u32 {
+        let p = dir.path().join(format!("tripod_{f}.png"));
+        let tx = 4 + f * 10;
+        let buf = image::ImageBuffer::from_fn(36, 18, |x, y| {
+            if (tx..(tx + 4)).contains(&x) && (4..14).contains(&y) {
+                image::Rgb([240u8, 20, 20])
+            } else {
+                image::Rgb([90u8, 100, 110])
+            }
+        });
+        image::DynamicImage::ImageRgb8(buf).save(&p).unwrap();
+        tripod_paths.push(p);
+    }
+    let med_out = dir.path().join("median_clean.png");
+    let res_med = Command::new(binary)
+        .args([
+            tripod_paths[0].to_str().unwrap(),
+            tripod_paths[1].to_str().unwrap(),
+            tripod_paths[2].to_str().unwrap(),
+            "-median-stack",
+            med_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("median-stack CLI failed");
+    assert!(res_med.status.success(), "stderr: {}", String::from_utf8_lossy(&res_med.stderr));
+    let med_img = image::open(&med_out).unwrap().to_rgb8();
+    assert_eq!(med_img.get_pixel(6, 9).0, [90, 100, 110], "tourist vanished");
+    assert_eq!(med_img.get_pixel(16, 9).0, [90, 100, 110], "tourist vanished");
+
+    // 3. Focus stack (+focus-stack) combines crisp left and crisp right focus brackets.
+    let near_path = dir.path().join("focus_near.png");
+    let far_path = dir.path().join("focus_far.png");
+    let focus_out = dir.path().join("focus_merged.png");
+    let near_buf = image::ImageBuffer::from_fn(48, 24, |x, y| {
+        if x < 24 {
+            let v = if ((x / 2) + (y / 2)).is_multiple_of(2) { 230u8 } else { 30 };
+            image::Rgb([v, v, v])
+        } else {
+            image::Rgb([130u8, 130, 130])
+        }
+    });
+    let far_buf = image::ImageBuffer::from_fn(48, 24, |x, y| {
+        if x >= 24 {
+            let v = if ((x / 2) + (y / 2)).is_multiple_of(2) { 230u8 } else { 30 };
+            image::Rgb([v, v, v])
+        } else {
+            image::Rgb([130u8, 130, 130])
+        }
+    });
+    image::DynamicImage::ImageRgb8(near_buf).save(&near_path).unwrap();
+    image::DynamicImage::ImageRgb8(far_buf).save(&far_path).unwrap();
+
+    let res_fs = Command::new(binary)
+        .args([
+            near_path.to_str().unwrap(),
+            far_path.to_str().unwrap(),
+            "+focus-stack",
+            "radius=2.5,smoothness=1.0",
+            focus_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("focus-stack CLI failed");
+    assert!(res_fs.status.success(), "stderr: {}", String::from_utf8_lossy(&res_fs.stderr));
+    let focus_img = image::open(&focus_out).unwrap().to_rgb8();
+    let left_spread: u32 =
+        (4..18).map(|x| u32::from(focus_img.get_pixel(x, 12)[0].abs_diff(130))).sum();
+    let right_spread: u32 =
+        (30..44).map(|x| u32::from(focus_img.get_pixel(x, 12)[0].abs_diff(130))).sum();
+    assert!(
+        left_spread > 800 && right_spread > 800,
+        "both halves must stay sharp: {left_spread}, {right_spread}"
+    );
+}

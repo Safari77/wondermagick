@@ -90,6 +90,8 @@ mod lens;
 pub use lens::{LensDistortConfig, VignetteConfig};
 mod film;
 pub use film::{GrainConfig, HalationConfig, OrtonConfig};
+mod photo_stack;
+pub use photo_stack::{ExposureFuseConfig, FocusStackConfig, MedianStackConfig};
 
 use crate::{
     arg_parsers::{
@@ -412,6 +414,9 @@ pub enum RewriteOperation {
     Append(AppendConfig),
     Montage(MontageConfig),
     TileCrop(CropGeometry),
+    ExposureFuse(ExposureFuseConfig),
+    MedianStack(MedianStackConfig),
+    FocusStack(FocusStackConfig),
 }
 
 impl RewriteOperation {
@@ -436,6 +441,9 @@ impl RewriteOperation {
             RewriteOperation::Append(config) => stitch::append(sequence, config),
             RewriteOperation::Montage(config) => stitch::montage(sequence, config),
             RewriteOperation::TileCrop(geom) => stitch::tile_crop(sequence, geom),
+            RewriteOperation::ExposureFuse(config) => photo_stack::exposure_fuse(sequence, config),
+            RewriteOperation::MedianStack(config) => photo_stack::median_stack(sequence, config),
+            RewriteOperation::FocusStack(config) => photo_stack::focus_stack(sequence, config),
         }
     }
 }

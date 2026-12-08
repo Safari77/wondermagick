@@ -288,6 +288,15 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!(
                 "  -orton          amount=0..100[, radius=0.5..200][, brightness=-50..50][, contrast=0..100][, saturation=-100..100]"
             );
+            println!(
+                "  -exposure-fuse  Mertens Laplacian-pyramid exposure fusion (+exposure-fuse contrast=1,saturation=1,exposure=1,sigma=0.2,levels=auto)"
+            );
+            println!(
+                "  -median-stack   temporal median/statistics stack (+median-stack median|mean|trimmed|sigma-clip|min|max[,trim=0.2][,sigma=2])"
+            );
+            println!(
+                "  -focus-stack    Laplacian/gradient focus stacking (+focus-stack radius=3,smoothness=1.5,power=4,hard=false,levels=auto)"
+            );
         }
         Some("hsl") => {
             println!("8-band HSL Color Mixer bands:");

@@ -173,6 +173,9 @@ pub enum Arg {
     Grain,
     Halation,
     Orton,
+    ExposureFuse,
+    MedianStack,
+    FocusStack,
 }
 
 impl Arg {
@@ -299,6 +302,9 @@ impl Arg {
             Arg::Grain => true,
             Arg::Halation => true,
             Arg::Orton => true,
+            Arg::ExposureFuse => matches!(sign, ArgSign::Plus),
+            Arg::MedianStack => matches!(sign, ArgSign::Plus),
+            Arg::FocusStack => matches!(sign, ArgSign::Plus),
         }
     }
 
@@ -588,6 +594,15 @@ impl Arg {
             }
             Arg::Orton => {
                 "soft-focus dreamy Orton glow in linear light (default or [amount=0..100][,radius=0.5..200][,brightness=-50..50][,contrast=0..100][,saturation=-100..100])"
+            }
+            Arg::ExposureFuse => {
+                "Mertens Laplacian-pyramid exposure fusion across stacked brackets (-exposure-fuse or +exposure-fuse contrast=1,saturation=1,exposure=1,sigma=0.2,levels=auto)"
+            }
+            Arg::MedianStack => {
+                "temporal median/statistical stack across frames to vanish moving subjects and crush noise (-median-stack or +median-stack median|mean|trimmed|sigma-clip|min|max[,trim=0.2][,sigma=2])"
+            }
+            Arg::FocusStack => {
+                "merge focus brackets via local Laplacian/gradient focus maps and pyramid blending (-focus-stack or +focus-stack radius=3,smoothness=1.5,power=4,hard=false,levels=auto)"
             }
         }
     }

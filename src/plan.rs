@@ -25,16 +25,16 @@ use crate::{
         BorderConfig, BrightnessContrastConfig, BwMixConfig, CanvasConfig, ClaheConfig,
         ClarityConfig, ColorGradeConfig, ComposeMethod, CompositeConfig, ConnectedComponentsConfig,
         CurvesConfig, DehazeConfig, DeskewConfig, DespeckleConfig, DewarpConfig, DissolveConfig,
-        ExtentConfig, FxConfig, GammaConfig, GrainConfig, HalationConfig, HighPassConfig,
-        HslConfig, LayersMethod, LensDistortConfig, LevelConfig, LutConfig, MaskShapeConfig,
-        ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
-        NormalizeBackgroundConfig, OpaqueConfig, Operation, OrtonConfig, PerspectiveConfig,
-        PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
-        RewriteOperation, RotateConfig, RoundCornersConfig, SauvolaConfig, ShaveConfig,
-        SigmoidalContrastConfig, SmartCropConfig, SmartSharpenConfig, SpliceConfig, StackOperation,
-        StripProfileConfig, TextConfig, TextureConfig, ToneConfig, TonemapConfig,
-        TransparentConfig, TrimConfig, VibranceConfig, VignetteConfig, WatermarkConfig,
-        WhiteBalanceConfig, WolfJolionConfig, parse_delay_ms, parse_loop_count,
+        ExposureFuseConfig, ExtentConfig, FocusStackConfig, FxConfig, GammaConfig, GrainConfig,
+        HalationConfig, HighPassConfig, HslConfig, LayersMethod, LensDistortConfig, LevelConfig,
+        LutConfig, MaskShapeConfig, MedianStackConfig, ModulateConfig, MonochromeConfig,
+        MontageConfig, MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig, Operation,
+        OrtonConfig, PerspectiveConfig, PhansalkarConfig, ProfileConfig, ProfileIntent,
+        PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig, RoundCornersConfig,
+        SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SmartCropConfig, SmartSharpenConfig,
+        SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TextureConfig, ToneConfig,
+        TonemapConfig, TransparentConfig, TrimConfig, VibranceConfig, VignetteConfig,
+        WatermarkConfig, WhiteBalanceConfig, WolfJolionConfig, parse_delay_ms, parse_loop_count,
     },
     wm_try,
 };
@@ -961,6 +961,42 @@ impl ExecutionPlan {
                     .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for orton"))?;
                 let config = OrtonConfig::parse_arg(s)?;
                 self.add_operation(Operation::Orton(config));
+            }
+            Arg::ExposureFuse => {
+                let config = if matches!(signed_arg.sign, ArgSign::Plus) {
+                    let s = value
+                        .unwrap()
+                        .to_str()
+                        .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for exposure-fuse"))?;
+                    ExposureFuseConfig::parse_arg(s)?
+                } else {
+                    ExposureFuseConfig::default()
+                };
+                self.add_rewrite(RewriteOperation::ExposureFuse(config))?;
+            }
+            Arg::MedianStack => {
+                let config = if matches!(signed_arg.sign, ArgSign::Plus) {
+                    let s = value
+                        .unwrap()
+                        .to_str()
+                        .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for median-stack"))?;
+                    MedianStackConfig::parse_arg(s)?
+                } else {
+                    MedianStackConfig::default()
+                };
+                self.add_rewrite(RewriteOperation::MedianStack(config))?;
+            }
+            Arg::FocusStack => {
+                let config = if matches!(signed_arg.sign, ArgSign::Plus) {
+                    let s = value
+                        .unwrap()
+                        .to_str()
+                        .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for focus-stack"))?;
+                    FocusStackConfig::parse_arg(s)?
+                } else {
+                    FocusStackConfig::default()
+                };
+                self.add_rewrite(RewriteOperation::FocusStack(config))?;
             }
         };
 
