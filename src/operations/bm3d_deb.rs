@@ -321,6 +321,9 @@ impl Bm3dDebConfig {
         if self.step_size == 0 {
             return Err(ArgParseErr::with_msg("step_size must be > 0"));
         }
+        if self.step_size > self.patch_size {
+            return Err(ArgParseErr::with_msg("step_size must not exceed patch_size"));
+        }
         if self.search_window == 0 {
             return Err(ArgParseErr::with_msg("search_window must be > 0"));
         }
@@ -562,6 +565,7 @@ mod tests {
         assert!(Bm3dDebConfig::parse_arg("abc,8,4,24,16,gauss:1").is_err());
         assert!(Bm3dDebConfig::parse_arg("-0.01,8,4,24,16,gauss:1").is_err());
         assert!(Bm3dDebConfig::parse_arg("0.01,8,0,24,16,gauss:1").is_err());
+        assert!(Bm3dDebConfig::parse_arg("0.01,4,5,24,16,gauss:1").is_err());
         assert!(Bm3dDebConfig::parse_arg("0.01,8,4,24,16,gauss:1,0").is_err());
         assert!(Bm3dDebConfig::parse_arg("0.01,8,4,24,16,gauss:1,1,1,2").is_err());
     }
@@ -659,5 +663,40 @@ mod tests {
         for (a, b) in deblurred.iter().zip(reference.iter()) {
             assert!((a - b).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn test_bm3d_deb_runs_on_color_and_grayscale() {
+        use crate::image::{FrameMeta, InputProperties};
+        use image::{DynamicImage, ExtendedColorType, ImageBuffer, Luma, Rgb};
+
+        let make_img = |pixels: DynamicImage| {
+            let color_type = ExtendedColorType::from(pixels.color());
+            Image {
+                format: None,
+                exif: None,
+                xmp: None,
+                icc: None,
+                pixels,
+                properties: InputProperties { filename: "test.png".into(), color_type },
+                animation: FrameMeta::default(),
+            }
+        };
+
+        let cfg = Bm3dDebConfig::parse_arg("0,8,4,16,16,gauss:1.0").unwrap();
+
+        let mut color_img =
+            make_img(DynamicImage::ImageRgb8(ImageBuffer::from_fn(24, 24, |x, y| {
+                if x < 12 { Rgb([200, 120, 80]) } else { Rgb([60, 100 + (y as u8), 160]) }
+            })));
+        bm3d_deb(&mut color_img, &cfg).unwrap();
+        assert!(color_img.pixels.as_rgb8().is_some());
+
+        let mut gray_img =
+            make_img(DynamicImage::ImageLuma8(ImageBuffer::from_fn(24, 24, |x, _| {
+                Luma([if x < 12 { 200 } else { 40 }])
+            })));
+        bm3d_deb(&mut gray_img, &cfg).unwrap();
+        assert!(gray_img.pixels.as_luma8().is_some());
     }
 }

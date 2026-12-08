@@ -676,22 +676,15 @@ mod tests {
     #[test]
     fn bm3d_and_bm3d_deb_preserve_16bit_and_alpha() {
         let mut img = rgba16_solid(16, 16, [30000, 40000, 50000, 45678]);
-        bm3d::bm3d(
-            &mut img,
-            &Bm3dConfig {
-                sigma_l: 0.01,
-                sigma_a: 0.01,
-                sigma_b: 0.01,
-                patch_size: 4,
-                step_size: 2,
-                search_window: 8,
-                max_matches: 8,
-                anscombe: false,
-            },
-        )
-        .unwrap();
+        bm3d::bm3d(&mut img, &Bm3dConfig::parse_arg("luma=0.01,chroma=0.01,quality=1").unwrap())
+            .unwrap();
         let out = img.pixels.as_rgba16().expect("bm3d must preserve Rgba16");
         assert_eq!(out.get_pixel(8, 8)[3], 45678);
+
+        let mut gat_img = rgba16_solid(16, 16, [30000, 40000, 50000, 45678]);
+        bm3d::bm3d(&mut gat_img, &Bm3dConfig::parse_arg("gat,quality=1").unwrap()).unwrap();
+        let gat_out = gat_img.pixels.as_rgba16().expect("bm3d GAT must preserve Rgba16");
+        assert_eq!(gat_out.get_pixel(8, 8)[3], 45678);
 
         let mut g16 = luma16_gradient(16, 16);
         bm3d_deb::bm3d_deb(&mut g16, &Bm3dDebConfig::parse_arg("0.01,4,2,8,8,gauss:0.8").unwrap())

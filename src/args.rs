@@ -312,7 +312,7 @@ impl Arg {
         match self {
             Arg::AutoOrient => "automagically orient (rotate) image",
             Arg::Bm3d => {
-                "apply BM3D denoising in Oklab color space (use 'default' or sigma_l,sigma_a,sigma_b,patch_size,step_size,search_window,max_matches)"
+                "apply BM3D denoising ('default'|'auto' | <strength> | [oklab|gat|raw][,strength=1.0][,jpeg=0..1][,quality=0..9][,hadamard=true|false][,sigma|luma|chroma=<f>][,full_well=<e->|gain=<a01>][,read_noise=<e-|s01>][,black_level=<0..1>]; sensor examples: IMX455 ISO1600 'raw,full_well=3200,read_noise=1.4,black_level=0.03125', IMX571 ISO800 'raw,full_well=6400,read_noise=1.5', Canon R5 ISO3200 'raw,full_well=2000,read_noise=1.8,black_level=0.125', norm gain 'raw,gain=0.00031,read_noise=0.00044,black_level=0.03125')"
             }
             Arg::Bm3dDeb => {
                 "apply BM3D deblurring in Oklab lightness (use 'default' or sigma,patch_size,step_size,search_window,max_matches,psf[,reg_ri[,reg_rwi[,deringing]]], for example 0,8,3,48,32,gauss:1.2)"
