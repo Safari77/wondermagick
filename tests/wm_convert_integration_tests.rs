@@ -1922,3 +1922,51 @@ fn test_lens_distort_barrel_pincushion_and_auto_crop_cli() {
     assert!(rgb16_trim.width() < 48 && rgb16_trim.height() < 36);
     assert_eq!(rgb16_trim.get_pixel(0, 0).0, [10000, 52000, 14000]);
 }
+
+#[test]
+fn test_post_crop_vignette_highlight_priority_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("sky_ground16.png");
+
+    // Top half bright sky, bottom half midtone ground in 16-bit RGB.
+    let buf = image::ImageBuffer::from_fn(48, 48, |_, y| {
+        if y < 24 {
+            image::Rgb([61000u16, 62500, 64500])
+        } else {
+            image::Rgb([28000u16, 28000, 28000])
+        }
+    });
+    image::DynamicImage::ImageRgb16(buf).save(&src_path).expect("save sky_ground16.png");
+
+    let out_path = dir.path().join("vignetted16.png");
+    let res = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "-vignette",
+            "amount=-70,midpoint=45,roundness=0,feather=50,highlights=95",
+            out_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("vignette CLI failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+
+    let img = image::open(&out_path).expect("open vignetted16.png");
+    let rgb16 = img.as_rgb16().expect("vignette must preserve 16-bit RGB depth");
+    // Center sky & ground remain untouched.
+    assert_eq!(rgb16.get_pixel(24, 22).0[2], 64500);
+    assert_eq!(rgb16.get_pixel(24, 26).0[0], 28000);
+    // Top-left bright sky corner stays luminous while bottom-left midtone corner darkens strongly.
+    assert!(
+        rgb16.get_pixel(0, 0).0[2] > 50000,
+        "highlight priority must protect bright sky corner, got {}",
+        rgb16.get_pixel(0, 0).0[2]
+    );
+    assert!(
+        rgb16.get_pixel(0, 47).0[0] < 16000,
+        "midtone corner should darken strongly, got {}",
+        rgb16.get_pixel(0, 47).0[0]
+    );
+}

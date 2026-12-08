@@ -1,13 +1,24 @@
-//! Radial lens distortion correction and simulation (`-lens-distort`) using the
-//! Brown-Conrady polynomial model (`k1`, `k2`) with optional auto-crop and shared
-//! Catmull-Rom bicubic resampling.
+//! Optical lens operations:
+//! - `-lens-distort`: Brown-Conrady radial barrel/pincushion distortion (`k1`, `k2`) with optional
+//!   auto-crop and shared Catmull-Rom bicubic resampling.
+//! - `-vignette`: Post-crop vignette with amount, midpoint, roundness, feather, and highlight
+//!   priority in linear light.
+
+use oklab::Oklab;
+use rayon::prelude::*;
 
 use crate::{
     arg_parse_err::ArgParseErr,
     arg_parsers::Color,
     error::MagickError,
     image::Image,
-    operations::perspective::{PerspectiveInterp, warp_dynamic_image_with_map},
+    operations::{
+        perspective::{PerspectiveInterp, warp_dynamic_image_with_map},
+        pixel_format::{
+            extract_rgb_f32, linear_to_srgb, oklab_to_srgb_gamut_mapped, srgb_to_linear,
+            srgb_to_oklab_f32, write_rgb_f32,
+        },
+    },
 };
 
 /// Auto-crop behavior when radial distortion pulls image borders inward.
@@ -370,6 +381,298 @@ pub fn lens_distort(image: &mut Image, config: &LensDistortConfig) -> Result<(),
     Ok(())
 }
 
+// -----------------------------------------------------------------------------
+// -vignette: Post-Crop Vignette with Highlight Priority
+// -----------------------------------------------------------------------------
+
+/// Shading style for post-crop vignetting (`-vignette`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VignetteStyle {
+    /// Linear-light optical exposure falloff with highlight recovery protection so dark vignettes
+    /// keep bright skies and highlights luminous instead of turning muddy gray.
+    #[default]
+    HighlightPriority,
+    /// Perceptual Oklab-L luminance falloff with highlight protection to preserve chroma and hue.
+    ColorPriority,
+    /// Direct sRGB blend toward black (negative amount) or white (positive amount).
+    PaintOverlay,
+}
+
+impl VignetteStyle {
+    fn parse(val: &str) -> Result<Self, ArgParseErr> {
+        let norm: String =
+            val.trim().to_ascii_lowercase().chars().filter(|&c| c != '-' && c != '_').collect();
+        match norm.as_str() {
+            "highlight" | "highlights" | "highlightpriority" => Ok(Self::HighlightPriority),
+            "color" | "colour" | "colorpriority" | "colourpriority" => Ok(Self::ColorPriority),
+            "paint" | "overlay" | "paintoverlay" => Ok(Self::PaintOverlay),
+            _ => Err(ArgParseErr::with_msg(format!(
+                "invalid vignette style `{val}` (expected highlight, color, or paint)"
+            ))),
+        }
+    }
+}
+
+/// Configuration for post-crop vignetting (`-vignette`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VignetteConfig {
+    /// Vignette intensity in `[-100.0, 100.0]` (negative darkens corners, positive brightens;
+    /// default `-25.0`).
+    pub amount: f32,
+    /// Radial onset in `[0.0, 100.0]` (`0` = tight toward center, `100` = corners only;
+    /// default `50.0`).
+    pub midpoint: f32,
+    /// Contour shape in `[-100.0, 100.0]` (`-100` = frame-hugging rounded rectangle,
+    /// `0` = frame-aspect ellipse, `+100` = true circle; default `0.0`).
+    pub roundness: f32,
+    /// Transition softness in `[0.0, 100.0]` (`0` = crisp edge, `100` = ultra-gradual fade;
+    /// default `50.0`).
+    pub feather: f32,
+    /// Highlight preservation strength in `[0.0, 100.0]` for dark vignettes (`0` = uniform
+    /// optical falloff, `100` = strong highlight protection; default `50.0`).
+    pub highlights: f32,
+    /// Shading model (`HighlightPriority`, `ColorPriority`, or `PaintOverlay`).
+    pub style: VignetteStyle,
+}
+
+impl Default for VignetteConfig {
+    fn default() -> Self {
+        Self {
+            amount: -25.0,
+            midpoint: 50.0,
+            roundness: 0.0,
+            feather: 50.0,
+            highlights: 50.0,
+            style: VignetteStyle::HighlightPriority,
+        }
+    }
+}
+
+fn parse_range_f32(val: &str, lo: f32, hi: f32, label: &str) -> Result<f32, ArgParseErr> {
+    let trimmed = val.trim().trim_end_matches('%');
+    let parsed: f32 =
+        trimmed.parse().map_err(|_| ArgParseErr::with_msg(format!("invalid {label} `{val}`")))?;
+    if !parsed.is_finite() || parsed < lo || parsed > hi {
+        return Err(ArgParseErr::with_msg(format!("{label} must be in {lo}..={hi}, got `{val}`")));
+    }
+    Ok(parsed)
+}
+
+impl VignetteConfig {
+    /// Parses `'default'`, a positional amount (`-40`), or comma-separated options:
+    /// `[amount=-100..100][,midpoint=0..100][,roundness=-100..100][,feather=0..100][,highlights=0..100][,style=highlight|color|paint]`.
+    ///
+    /// # Errors
+    /// Returns [`ArgParseErr`] if any parameter is malformed or out of range.
+    pub fn parse_arg(s: &str) -> Result<Self, ArgParseErr> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(ArgParseErr::with_msg(
+                "vignette requires a value (e.g. `default`, `-35`, or `amount=-40,midpoint=50,roundness=0,feather=60,highlights=75`)",
+            ));
+        }
+        if trimmed.eq_ignore_ascii_case("default") {
+            return Ok(Self::default());
+        }
+
+        let mut cfg = Self::default();
+        let mut amount_set = false;
+
+        for token in trimmed.split(',') {
+            let tok = token.trim();
+            if tok.is_empty() {
+                continue;
+            }
+            if let Some((raw_key, raw_val)) = tok.split_once('=') {
+                let key = raw_key.trim().to_ascii_lowercase().replace('-', "_");
+                let val = raw_val.trim();
+                match key.as_str() {
+                    "amount" | "strength" => {
+                        cfg.amount = parse_range_f32(val, -100.0, 100.0, "vignette amount")?;
+                        amount_set = true;
+                    }
+                    "midpoint" | "mid" => {
+                        cfg.midpoint = parse_range_f32(val, 0.0, 100.0, "vignette midpoint")?;
+                    }
+                    "roundness" | "round" => {
+                        cfg.roundness = parse_range_f32(val, -100.0, 100.0, "vignette roundness")?;
+                    }
+                    "feather" | "softness" => {
+                        cfg.feather = parse_range_f32(val, 0.0, 100.0, "vignette feather")?;
+                    }
+                    "highlights" | "highlight" | "highlight_priority" | "hl" => {
+                        cfg.highlights = parse_range_f32(val, 0.0, 100.0, "vignette highlights")?;
+                    }
+                    "style" | "mode" | "priority" => {
+                        cfg.style = VignetteStyle::parse(val)?;
+                    }
+                    _ => {
+                        return Err(ArgParseErr::with_msg(format!(
+                            "unknown vignette option `{raw_key}` (expected amount, midpoint, roundness, feather, highlights, style)"
+                        )));
+                    }
+                }
+            } else if !amount_set {
+                cfg.amount = parse_range_f32(tok, -100.0, 100.0, "vignette amount")?;
+                amount_set = true;
+            } else {
+                return Err(ArgParseErr::with_msg(format!(
+                    "unexpected vignette token `{tok}` (use key=value such as midpoint=50,feather=60,highlights=75)"
+                )));
+            }
+        }
+
+        Ok(cfg)
+    }
+}
+
+/// C2-continuous quintic Hermite step (`6t^5 - 15t^4 + 10t^3`) to avoid Mach bands in smooth skies.
+#[inline]
+fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let denom = edge1 - edge0;
+    if denom <= 1e-7 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / denom).clamp(0.0, 1.0);
+    t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+}
+
+/// Applies a post-crop vignette (`-vignette`) with midpoint, roundness, feather, and highlight
+/// priority, preserving native bit depth (8-bit, 16-bit, 32-bit float), grayscale, and alpha.
+pub fn vignette(image: &mut Image, config: &VignetteConfig) -> Result<(), MagickError> {
+    let width = image.pixels.width() as usize;
+    let height = image.pixels.height() as usize;
+    if width == 0 || height == 0 || config.amount.abs() <= 1e-6 {
+        return Ok(());
+    }
+
+    let mut rgb = extract_rgb_f32(&image.pixels);
+
+    let cx = 0.5 * (width as f32 - 1.0);
+    let cy = 0.5 * (height as f32 - 1.0);
+    let half_w = (0.5 * width as f32).max(1.0);
+    let half_h = (0.5 * height as f32).max(1.0);
+
+    // Shape geometry from roundness in [-100, 100]:
+    //   roundness < 0: superellipse p in (2, 10] hugging frame corners
+    //   roundness = 0: frame-aspect ellipse (p = 2)
+    //   roundness > 0: blends ellipse axes toward a 1:1 inscribed circle
+    let r_norm = (config.roundness / 100.0).clamp(-1.0, 1.0);
+    let (inv_ax, inv_ay, super_p) = if r_norm < 0.0 {
+        let t = -r_norm;
+        let p = 2.0 + 8.0 * t * t;
+        (1.0 / half_w, 1.0 / half_h, p)
+    } else {
+        let r_circ = half_w.min(half_h);
+        let ax = half_w + (r_circ - half_w) * r_norm;
+        let ay = half_h + (r_circ - half_h) * r_norm;
+        (1.0 / ax, 1.0 / ay, 2.0f32)
+    };
+    let use_superellipse = super_p > 2.001;
+    let inv_super_p = 1.0 / super_p;
+
+    let mid_norm = (config.midpoint / 100.0).clamp(0.0, 1.0);
+    let feather_norm = (config.feather / 100.0).clamp(0.0, 1.0);
+    let r_mid = 0.25 + 1.10 * mid_norm;
+    let half_span = 0.015 + 0.85 * feather_norm;
+    let inner = (r_mid - half_span).max(0.0);
+    let outer = r_mid + half_span;
+
+    let strength = (config.amount.abs() / 100.0).clamp(0.0, 1.0);
+    let darken = config.amount < 0.0;
+    let h_prot = (config.highlights / 100.0).clamp(0.0, 1.0);
+    let style = config.style;
+    const MAX_EV_DROP: f32 = 3.5;
+
+    rgb.par_chunks_exact_mut(width).enumerate().for_each(|(y, row)| {
+        let ny = (y as f32 - cy) * inv_ay;
+        let abs_ny = ny.abs();
+        let ny_p = if use_superellipse { abs_ny.powf(super_p) } else { ny * ny };
+
+        for (x, px) in row.iter_mut().enumerate() {
+            let nx = (x as f32 - cx) * inv_ax;
+            let dist = if use_superellipse {
+                (nx.abs().powf(super_p) + ny_p).powf(inv_super_p)
+            } else {
+                (nx * nx + ny_p).sqrt()
+            };
+
+            let mask = smootherstep(inner, outer, dist);
+            if mask <= 1e-6 {
+                continue;
+            }
+
+            let eff = strength * mask;
+            let c = *px;
+
+            *px = if !darken {
+                // Brightening vignette lifts smoothly toward white.
+                match style {
+                    VignetteStyle::HighlightPriority => {
+                        let lr = srgb_to_linear(c[0]);
+                        let lg = srgb_to_linear(c[1]);
+                        let lb = srgb_to_linear(c[2]);
+                        let lift = eff * eff * 0.5 + eff * 0.5;
+                        [
+                            linear_to_srgb(lr + (1.0 - lr) * lift),
+                            linear_to_srgb(lg + (1.0 - lg) * lift),
+                            linear_to_srgb(lb + (1.0 - lb) * lift),
+                        ]
+                    }
+                    VignetteStyle::ColorPriority => {
+                        let lab = srgb_to_oklab_f32(c);
+                        let l_new = (lab.l + (1.0 - lab.l) * eff).clamp(0.0, 1.0);
+                        oklab_to_srgb_gamut_mapped(Oklab { l: l_new, a: lab.a, b: lab.b })
+                    }
+                    VignetteStyle::PaintOverlay => [
+                        (c[0] + (1.0 - c[0]) * eff).clamp(0.0, 1.0),
+                        (c[1] + (1.0 - c[1]) * eff).clamp(0.0, 1.0),
+                        (c[2] + (1.0 - c[2]) * eff).clamp(0.0, 1.0),
+                    ],
+                }
+            } else {
+                // Darkening vignette.
+                match style {
+                    VignetteStyle::HighlightPriority => {
+                        let lr = srgb_to_linear(c[0]);
+                        let lg = srgb_to_linear(c[1]);
+                        let lb = srgb_to_linear(c[2]);
+                        let luma = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+                        let peak = lr.max(lg).max(lb);
+                        let hi_ref = 0.5 * luma + 0.5 * peak;
+                        let hi_w = smootherstep(0.25, 0.98, hi_ref);
+                        let ev_drop = eff * MAX_EV_DROP * (1.0 - 0.85 * h_prot * hi_w * hi_w);
+                        let gain = (-ev_drop).exp2();
+                        [
+                            linear_to_srgb(lr * gain),
+                            linear_to_srgb(lg * gain),
+                            linear_to_srgb(lb * gain),
+                        ]
+                    }
+                    VignetteStyle::ColorPriority => {
+                        let lab = srgb_to_oklab_f32(c);
+                        let hi_w = smootherstep(0.55, 0.98, lab.l);
+                        let drop_scale = 1.0 - 0.75 * h_prot * hi_w * hi_w;
+                        let l_new = (lab.l * (1.0 - eff * 0.85 * drop_scale)).clamp(0.0, 1.0);
+                        oklab_to_srgb_gamut_mapped(Oklab { l: l_new, a: lab.a, b: lab.b })
+                    }
+                    VignetteStyle::PaintOverlay => {
+                        let gain = 1.0 - eff;
+                        [
+                            (c[0] * gain).clamp(0.0, 1.0),
+                            (c[1] * gain).clamp(0.0, 1.0),
+                            (c[2] * gain).clamp(0.0, 1.0),
+                        ]
+                    }
+                }
+            };
+        }
+    });
+
+    write_rgb_f32(image, &rgb);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,5 +844,173 @@ mod tests {
         // Alpha must be preserved inside the valid monotonic auto-cropped frame.
         assert_eq!(out.get_pixel(20, 20).0[3], 55000);
         assert_eq!(out.get_pixel(0, 0).0[3], 55000);
+    }
+
+    #[test]
+    fn parse_vignette_config_options_and_errors() {
+        let def = VignetteConfig::parse_arg("default").unwrap();
+        assert_eq!(def, VignetteConfig::default());
+
+        let pos = VignetteConfig::parse_arg("-45,midpoint=35,feather=80").unwrap();
+        assert!((pos.amount - (-45.0)).abs() < 1e-6);
+        assert!((pos.midpoint - 35.0).abs() < 1e-6);
+        assert!((pos.feather - 80.0).abs() < 1e-6);
+
+        let kv = VignetteConfig::parse_arg(
+            "amount=-60,midpoint=40,roundness=-75,feather=20,highlights=90,style=color-priority",
+        )
+        .unwrap();
+        assert!((kv.amount - (-60.0)).abs() < 1e-6);
+        assert!((kv.midpoint - 40.0).abs() < 1e-6);
+        assert!((kv.roundness - (-75.0)).abs() < 1e-6);
+        assert!((kv.feather - 20.0).abs() < 1e-6);
+        assert!((kv.highlights - 90.0).abs() < 1e-6);
+        assert_eq!(kv.style, VignetteStyle::ColorPriority);
+
+        assert!(VignetteConfig::parse_arg("").is_err());
+        assert!(VignetteConfig::parse_arg("amount=-150").is_err());
+        assert!(VignetteConfig::parse_arg("midpoint=120").is_err());
+        assert!(VignetteConfig::parse_arg("roundness=200").is_err());
+        assert!(VignetteConfig::parse_arg("style=unknown").is_err());
+    }
+
+    #[test]
+    fn vignette_darkens_or_brightens_corners_while_leaving_center_untouched() {
+        let base = RgbImage::from_pixel(64, 48, Rgb([140, 140, 140]));
+
+        // Dark vignette
+        let mut dark = make_rgb8(base.clone());
+        let cfg_dark = VignetteConfig {
+            amount: -60.0,
+            midpoint: 50.0,
+            roundness: 0.0,
+            feather: 50.0,
+            highlights: 50.0,
+            style: VignetteStyle::HighlightPriority,
+        };
+        vignette(&mut dark, &cfg_dark).unwrap();
+        let d_out = dark.pixels.as_rgb8().unwrap();
+        assert_eq!(d_out.get_pixel(32, 24).0, [140, 140, 140], "center must remain untouched");
+        assert!(d_out.get_pixel(0, 0).0[0] < 90, "corners should darken substantially");
+
+        // Bright vignette
+        let mut bright = make_rgb8(base);
+        let cfg_bright = VignetteConfig { amount: 60.0, ..cfg_dark };
+        vignette(&mut bright, &cfg_bright).unwrap();
+        let b_out = bright.pixels.as_rgb8().unwrap();
+        assert_eq!(b_out.get_pixel(32, 24).0, [140, 140, 140], "center must remain untouched");
+        assert!(b_out.get_pixel(0, 0).0[0] > 200, "positive amount should brighten corners");
+    }
+
+    #[test]
+    fn vignette_highlight_priority_protects_bright_sky_from_muddy_gray() {
+        // Top half: bright sky [238, 244, 252]; bottom half: midtone ground [110, 110, 110].
+        let mut buf = RgbImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let px = if y < 32 { [238, 244, 252] } else { [110, 110, 110] };
+                buf.put_pixel(x, y, Rgb(px));
+            }
+        }
+
+        let mut hi_prot = make_rgb8(buf.clone());
+        vignette(
+            &mut hi_prot,
+            &VignetteConfig {
+                amount: -75.0,
+                midpoint: 45.0,
+                feather: 50.0,
+                highlights: 100.0,
+                style: VignetteStyle::HighlightPriority,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let mut paint = make_rgb8(buf);
+        vignette(
+            &mut paint,
+            &VignetteConfig {
+                amount: -75.0,
+                midpoint: 45.0,
+                feather: 50.0,
+                highlights: 0.0,
+                style: VignetteStyle::PaintOverlay,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let hp_out = hi_prot.pixels.as_rgb8().unwrap();
+        let pt_out = paint.pixels.as_rgb8().unwrap();
+
+        // Top-left bright sky corner stays luminous with highlight priority vs muddy gray in paint overlay.
+        let sky_hp = hp_out.get_pixel(0, 0).0[2];
+        let sky_pt = pt_out.get_pixel(0, 0).0[2];
+        assert!(
+            sky_hp > 200 && sky_pt < 90,
+            "highlight priority should keep bright sky luminous ({sky_hp}) vs muddy paint overlay ({sky_pt})"
+        );
+
+        // Bottom-left midtone ground corner still darkens strongly under highlight priority.
+        let ground_hp = hp_out.get_pixel(0, 63).0[0];
+        assert!(
+            ground_hp < 55,
+            "midtone ground corner should still darken strongly, got {ground_hp}"
+        );
+    }
+
+    #[test]
+    fn vignette_roundness_and_16bit_alpha_behave_as_expected() {
+        // Wide 2:1 frame: roundness=+100 (circular) darkens left/right mid-edges much more than top/bottom.
+        let base = RgbImage::from_pixel(80, 40, Rgb([150, 150, 150]));
+        let mut circular = make_rgb8(base);
+        vignette(
+            &mut circular,
+            &VignetteConfig {
+                amount: -70.0,
+                midpoint: 50.0,
+                roundness: 100.0,
+                feather: 40.0,
+                highlights: 0.0,
+                style: VignetteStyle::HighlightPriority,
+            },
+        )
+        .unwrap();
+        let c_out = circular.pixels.as_rgb8().unwrap();
+        let left_mid = c_out.get_pixel(0, 20).0[0];
+        let top_mid = c_out.get_pixel(40, 0).0[0];
+        assert!(
+            left_mid < top_mid,
+            "circular vignette on 2:1 frame should darken left edge ({left_mid}) more than top edge ({top_mid})"
+        );
+
+        // 16-bit RGBA with ColorPriority preserves bit depth and alpha.
+        let buf16 = ImageBuffer::from_pixel(32, 32, Rgba([40000u16, 20000, 10000, 50000]));
+        let mut img16 = Image {
+            format: None,
+            exif: None,
+            xmp: None,
+            icc: None,
+            pixels: DynamicImage::ImageRgba16(buf16),
+            properties: InputProperties {
+                filename: "vig16.png".into(),
+                color_type: ExtendedColorType::Rgba16,
+            },
+            animation: Default::default(),
+        };
+        vignette(
+            &mut img16,
+            &VignetteConfig {
+                amount: -50.0,
+                style: VignetteStyle::ColorPriority,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let out16 = img16.pixels.as_rgba16().expect("16-bit RGBA preserved");
+        assert_eq!(out16.get_pixel(0, 0).0[3], 50000);
+        assert!(out16.get_pixel(0, 0).0[0] < 40000);
+        assert_eq!(out16.get_pixel(16, 16).0[0], 40000);
     }
 }

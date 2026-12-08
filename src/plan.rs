@@ -32,8 +32,8 @@ use crate::{
         QuantizeConfig, RewriteOperation, RotateConfig, RoundCornersConfig, SauvolaConfig,
         ShaveConfig, SigmoidalContrastConfig, SmartCropConfig, SmartSharpenConfig, SpliceConfig,
         StackOperation, StripProfileConfig, TextConfig, TextureConfig, ToneConfig, TonemapConfig,
-        TransparentConfig, TrimConfig, VibranceConfig, WatermarkConfig, WhiteBalanceConfig,
-        WolfJolionConfig, parse_delay_ms, parse_loop_count,
+        TransparentConfig, TrimConfig, VibranceConfig, VignetteConfig, WatermarkConfig,
+        WhiteBalanceConfig, WolfJolionConfig, parse_delay_ms, parse_loop_count,
     },
     wm_try,
 };
@@ -928,6 +928,14 @@ impl ExecutionPlan {
                 let bg = self.modifiers.background.unwrap_or(Color::BLACK);
                 let config = LensDistortConfig::parse_arg(s, bg)?;
                 self.add_operation(Operation::LensDistort(config));
+            }
+            Arg::Vignette => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for vignette"))?;
+                let config = VignetteConfig::parse_arg(s)?;
+                self.add_operation(Operation::Vignette(config));
             }
         };
 

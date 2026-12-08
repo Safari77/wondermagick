@@ -169,6 +169,7 @@ pub enum Arg {
     SmartSharpen,
     HighPass,
     LensDistort,
+    Vignette,
 }
 
 impl Arg {
@@ -291,6 +292,7 @@ impl Arg {
             Arg::SmartSharpen => true,
             Arg::HighPass => true,
             Arg::LensDistort => true,
+            Arg::Vignette => true,
         }
     }
 
@@ -568,6 +570,9 @@ impl Arg {
             }
             Arg::LensDistort => {
                 "Brown-Conrady radial barrel/pincushion distortion (k1[,k2] or k1=-1..1,k2=-1..1[,cx=0..1][,cy=0..1][,scale=0.25..4][,auto-crop|crop=fill|trim|none][,interp=bicubic|bilinear|nearest])"
+            }
+            Arg::Vignette => {
+                "post-crop vignette with highlight priority (default or [amount=-100..100][,midpoint=0..100][,roundness=-100..100][,feather=0..100][,highlights=0..100][,style=highlight|color|paint])"
             }
         }
     }

@@ -276,6 +276,9 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!(
                 "  -lens-distort   k1=-1..1[, k2=-1..1][, cx=0..1][, cy=0..1][, scale=0.25..4][, auto-crop|crop=fill|trim|none][, interp=bicubic|bilinear|nearest]"
             );
+            println!(
+                "  -vignette       amount=-100..100[, midpoint=0..100][, roundness=-100..100][, feather=0..100][, highlights=0..100][, style=highlight|color|paint]"
+            );
         }
         Some("hsl") => {
             println!("8-band HSL Color Mixer bands:");

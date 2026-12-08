@@ -87,7 +87,7 @@ pub use develop::{
 mod hsl;
 pub use hsl::{BwMixConfig, HslConfig};
 mod lens;
-pub use lens::LensDistortConfig;
+pub use lens::{LensDistortConfig, VignetteConfig};
 
 use crate::{
     arg_parsers::{
@@ -178,6 +178,7 @@ pub enum Operation {
     SmartSharpen(SmartSharpenConfig),
     HighPass(HighPassConfig),
     LensDistort(LensDistortConfig),
+    Vignette(VignetteConfig),
 }
 
 impl Operation {
@@ -267,6 +268,7 @@ impl Operation {
             Operation::SmartSharpen(config) => unsharpen::smart_sharpen(image, config),
             Operation::HighPass(config) => unsharpen::high_pass(image, config),
             Operation::LensDistort(config) => lens::lens_distort(image, config),
+            Operation::Vignette(config) => lens::vignette(image, config),
         }
     }
 
@@ -373,7 +375,8 @@ impl Operation {
                 cfg.background = mods.background.unwrap_or(crate::arg_parsers::Color::BLACK);
             }
             Tone(_) | Vibrance(_) | Clarity(_) | Texture(_) | Dehaze(_) | WhiteBalance(_)
-            | ColorGrade(_) | Curves(_) | Hsl(_) | BwMix(_) | SmartSharpen(_) | HighPass(_) => (),
+            | ColorGrade(_) | Curves(_) | Hsl(_) | BwMix(_) | SmartSharpen(_) | HighPass(_)
+            | Vignette(_) => (),
         }
     }
 }
