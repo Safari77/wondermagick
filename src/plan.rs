@@ -8,8 +8,9 @@ use std::{
 use crate::arg_parsers::{
     BitDepth, BlurGeometry, ChannelFormat, Color, ColorModel, Colorspace, CropGeometry, Density,
     DensityUnits, FileFormat, FrameSelection, FuzzDistance, Geometry, Gravity, GrayscaleMethod,
-    IdentifyFormat, InputFileArg, InterlaceMode, Location, ResizeGeometry, ResourceLimits,
-    SamplingFactor, UnsharpenGeometry, parse_define, parse_numeric_arg,
+    IdentifyFormat, InputFileArg, InterlaceMode, Location, RawDecodeConfig, RawPreviewMode,
+    ResizeGeometry, ResourceLimits, SamplingFactor, UnsharpenGeometry, parse_define,
+    parse_numeric_arg,
 };
 use crate::args::{Arg, ArgParseCtx, ArgSign, SignedArg};
 use crate::decode::{DecodeOptions, decode_all};
@@ -635,6 +636,10 @@ impl ExecutionPlan {
                     }
                 } else {
                     let (k, v) = parse_define(val_str)?;
+                    if let Some(raw_key) = k.strip_prefix("raw:") {
+                        let mut probe = RawDecodeConfig::default();
+                        probe.apply_kv(raw_key, &v)?;
+                    }
                     self.modifiers.defines.insert(k, v);
                 }
             }
@@ -1011,6 +1016,27 @@ impl ExecutionPlan {
                 };
                 self.add_rewrite(RewriteOperation::FocusStack(config))?;
             }
+            Arg::Raw => {
+                if matches!(signed_arg.sign, ArgSign::Plus) {
+                    self.modifiers.raw = RawDecodeConfig::default();
+                } else {
+                    let s = value
+                        .unwrap()
+                        .to_str()
+                        .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for raw"))?;
+                    let mut next = self.modifiers.raw.clone();
+                    next.apply_spec(s)?;
+                    next.validate()?;
+                    self.modifiers.raw = next;
+                }
+            }
+            Arg::RawPreview => {
+                self.modifiers.raw.preview = if matches!(signed_arg.sign, ArgSign::Plus) {
+                    RawPreviewMode::Off
+                } else {
+                    RawPreviewMode::Largest
+                };
+            }
         };
 
         Ok(())
@@ -1108,6 +1134,13 @@ impl ExecutionPlan {
     }
 
     pub fn add_input_file(&mut self, file: InputFileArg) {
+        let mut raw_cfg = self.modifiers.raw.clone();
+        for (k, v) in &self.modifiers.defines {
+            if let Some(raw_key) = k.strip_prefix("raw:") {
+                let _ = raw_cfg.apply_kv(raw_key, v);
+            }
+        }
+
         let mut file_plan = FilePlan {
             location: file.location,
             format: file.format,
@@ -1118,6 +1151,8 @@ impl ExecutionPlan {
                 units: self.modifiers.units,
                 background: self.modifiers.background,
                 resize: None,
+                intent: self.modifiers.intent,
+                raw: raw_cfg,
             },
             ops: self.global_ops.clone(),
         };
@@ -1212,7 +1247,7 @@ impl ExecutionPlan {
                         NextStepMap,
                     }
 
-                    let mut decode_options = file_plan.decode_options;
+                    let mut decode_options = file_plan.decode_options.clone();
                     let resize_source =
                         if let Some(Operation::Resize(geom, _)) = file_plan.ops.first() {
                             decode_options.resize = Some(*geom);
@@ -1408,6 +1443,7 @@ pub struct Modifiers {
     pub density: Option<Density>,
     pub units: DensityUnits,
     pub defines: BTreeMap<String, String>,
+    pub raw: RawDecodeConfig,
 }
 
 impl Modifiers {

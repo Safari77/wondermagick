@@ -53,15 +53,24 @@ pub enum FileFormat {
     Jpeg2000,
     /// Scalable Vector Graphics input format (`svg:`, `svgz:`).
     Svg,
+    /// Camera RAW input format (`raw:`, `dng:`, `cr2:`, `cr3:`, `nef:`, `arw:`, `raf:`, `rw2:`, `orf:`, `pef:`, ...).
+    Raw,
     /// Portable Document Format multi-page output (`pdf:out.pdf` or `out.pdf`).
     Pdf,
     /// Encoding operation is present but is a no-op. On the CLI this is "null:" passed as filename.
     IgnoreFile,
 }
 
+/// Known camera RAW file extensions / format prefixes supported by `flashraw`.
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "raw", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "sr2", "srf", "raf", "rw2", "rwl",
+    "orf", "pef", "iiq", "mos", "3fr", "fff", "mrw", "srw", "x3f", "kdc", "dcr", "dcs", "erf",
+    "mef", "mdc", "ari", "gpr",
+];
+
 impl FileFormat {
     /// Creates a format from the explicit specifier that precedes the filename,
-    /// e.g. `png:my-file`, `apng:anim.png`, `jp2:scan.jp2`, `pdf:doc.pdf`, or `null:`
+    /// e.g. `png:my-file`, `apng:anim.png`, `jp2:scan.jp2`, `dng:photo.dng`, `pdf:doc.pdf`, or `null:`
     pub fn from_prefix(prefix: &str) -> Option<Self> {
         let lowercase_prefix = prefix.to_ascii_lowercase();
         let format = match lowercase_prefix.as_str() {
@@ -70,6 +79,7 @@ impl FileFormat {
             "jp2" | "j2k" | "j2c" | "jpf" | "jpx" => Self::Jpeg2000,
             "svg" | "svgz" => Self::Svg,
             "pdf" => Self::Pdf,
+            p if RAW_EXTENSIONS.contains(&p) => Self::Raw,
             _ => Self::Format(ImageFormat::from_extension(lowercase_prefix)?),
         };
         Some(format)

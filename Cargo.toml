@@ -17,6 +17,7 @@ webpx = { version = "0.4", default-features = false, optional = true, features =
 mimalloc = { version = "0.1", optional = true }
 hayro-jpeg2000 = { version = "0.5", optional = true, default-features = false, features = ["std", "simd"] }
 resvg = { version = "0.50", optional = true }
+flashraw = { version = "0.7", optional = true }
 image-extras = { version = "0.1", optional = true, default-features = false }
 oklab = "1.1.2"
 bm3d_gat = { git = "https://github.com/Safari77/bm3d_gat" }
@@ -46,7 +47,7 @@ hardened_malloc = ["mimalloc/secure"]
 asm = ["image/nasm"]
 
 # These features enable/disable support for specific image formats at compile time
-default-formats = ["avif", "bmp", "exr", "ff", "gif", "hdr", "ico", "jpeg", "jpeg2000", "png", "pnm", "qoi", "svg", "tga", "tiff", "webp"]
+default-formats = ["avif", "bmp", "exr", "ff", "gif", "hdr", "ico", "jpeg", "jpeg2000", "png", "pnm", "qoi", "raw", "svg", "tga", "tiff", "webp"]
 avif = ["image/avif"]
 bmp = ["image/bmp"]
 #dds = ["image/dds"] # moved to unreleased image-extras. TODO: re-enable.
@@ -62,6 +63,7 @@ pcx = ["image-extras/pcx"]
 png = ["image/png"]
 pnm = ["image/pnm"]
 qoi = ["image/qoi"]
+raw = ["dep:flashraw"]
 sgi = ["image-extras/sgi"]
 svg = ["dep:resvg"]
 tga = ["image/tga"]

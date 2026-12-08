@@ -2255,3 +2255,211 @@ fn cicp_auto_detect_override_and_tonemap_cli() {
         Some(wondermagick::cicp::Cicp::BT2020_PQ)
     );
 }
+
+#[cfg(feature = "raw")]
+#[test]
+fn cli_raw_decoding_16bit_default_preview_flag_and_options() {
+    use image::codecs::jpeg::JpegEncoder;
+
+    fn build_cli_test_dng() -> Vec<u8> {
+        let make_jpg = |w: u32, h: u32, rgb: [u8; 3]| -> Vec<u8> {
+            let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+            let mut out = Vec::new();
+            img.write_with_encoder(JpegEncoder::new_with_quality(&mut out, 95)).unwrap();
+            out
+        };
+        let full_jpg = make_jpg(24, 16, [220, 30, 30]);
+        let thumb_jpg = make_jpg(8, 6, [30, 30, 220]);
+
+        let (sensor_w, sensor_h) = (16u32, 12u32);
+        let mut raw_strip = Vec::with_capacity((sensor_w * sensor_h * 2) as usize);
+        for y in 0..sensor_h {
+            for x in 0..sensor_w {
+                let v = (3000 + ((x * 317 + y * 211) % 8000)) as u16;
+                raw_strip.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        struct Entry {
+            tag: u16,
+            ty: u16,
+            count: u32,
+            data: Vec<u8>,
+        }
+        fn push(e: &mut Vec<Entry>, tag: u16, ty: u16, count: u32, data: Vec<u8>) {
+            e.push(Entry { tag, ty, count, data });
+        }
+        fn write_ifd(buf: &mut Vec<u8>, mut entries: Vec<Entry>) -> u32 {
+            while !buf.len().is_multiple_of(4) {
+                buf.push(0);
+            }
+            entries.sort_by_key(|e| e.tag);
+            let off = buf.len() as u32;
+            let table_end = buf.len() + 2 + entries.len() * 12 + 4;
+            let mut extra = Vec::new();
+            buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for e in entries {
+                buf.extend_from_slice(&e.tag.to_le_bytes());
+                buf.extend_from_slice(&e.ty.to_le_bytes());
+                buf.extend_from_slice(&e.count.to_le_bytes());
+                if e.data.len() <= 4 {
+                    let mut inline = [0u8; 4];
+                    inline[..e.data.len()].copy_from_slice(&e.data);
+                    buf.extend_from_slice(&inline);
+                } else {
+                    while !(table_end + extra.len()).is_multiple_of(4) {
+                        extra.push(0);
+                    }
+                    buf.extend_from_slice(&((table_end + extra.len()) as u32).to_le_bytes());
+                    extra.extend_from_slice(&e.data);
+                }
+            }
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&extra);
+            off
+        }
+
+        let mut buf = b"II\x2a\x00\x00\x00\x00\x00".to_vec();
+        let append = |buf: &mut Vec<u8>, data: &[u8]| -> (u32, u32) {
+            while !buf.len().is_multiple_of(4) {
+                buf.push(0);
+            }
+            let off = buf.len() as u32;
+            buf.extend_from_slice(data);
+            (off, data.len() as u32)
+        };
+        let (fj_off, fj_len) = append(&mut buf, &full_jpg);
+        let (tj_off, tj_len) = append(&mut buf, &thumb_jpg);
+        let (raw_off, raw_len) = append(&mut buf, &raw_strip);
+
+        let mut raw_ifd = Vec::new();
+        push(&mut raw_ifd, 254, 4, 1, 0u32.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 256, 4, 1, sensor_w.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 257, 4, 1, sensor_h.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 258, 3, 1, 16u16.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 259, 3, 1, 1u16.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 262, 3, 1, 32803u16.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 273, 4, 1, raw_off.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 277, 3, 1, 1u16.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 278, 4, 1, sensor_h.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 279, 4, 1, raw_len.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 33421, 3, 2, [2u16, 2].iter().flat_map(|v| v.to_le_bytes()).collect());
+        push(&mut raw_ifd, 33422, 1, 4, vec![0, 1, 1, 2]);
+        push(&mut raw_ifd, 50714, 4, 1, 0u32.to_le_bytes().to_vec());
+        push(&mut raw_ifd, 50717, 4, 1, 16383u32.to_le_bytes().to_vec());
+        let raw_ifd_off = write_ifd(&mut buf, raw_ifd);
+
+        let mut thumb_ifd = Vec::new();
+        push(&mut thumb_ifd, 254, 4, 1, 1u32.to_le_bytes().to_vec());
+        push(&mut thumb_ifd, 256, 4, 1, 8u32.to_le_bytes().to_vec());
+        push(&mut thumb_ifd, 257, 4, 1, 6u32.to_le_bytes().to_vec());
+        push(&mut thumb_ifd, 259, 3, 1, 7u16.to_le_bytes().to_vec());
+        push(&mut thumb_ifd, 262, 3, 1, 6u16.to_le_bytes().to_vec());
+        push(&mut thumb_ifd, 273, 4, 1, tj_off.to_le_bytes().to_vec());
+        push(&mut thumb_ifd, 279, 4, 1, tj_len.to_le_bytes().to_vec());
+        let thumb_ifd_off = write_ifd(&mut buf, thumb_ifd);
+
+        let mut ifd0 = Vec::new();
+        push(&mut ifd0, 254, 4, 1, 1u32.to_le_bytes().to_vec());
+        push(&mut ifd0, 256, 4, 1, 24u32.to_le_bytes().to_vec());
+        push(&mut ifd0, 257, 4, 1, 16u32.to_le_bytes().to_vec());
+        push(&mut ifd0, 259, 3, 1, 7u16.to_le_bytes().to_vec());
+        push(&mut ifd0, 262, 3, 1, 6u16.to_le_bytes().to_vec());
+        push(&mut ifd0, 271, 2, 8, b"TestCam\0".to_vec());
+        push(&mut ifd0, 272, 2, 9, b"SynthDNG\0".to_vec());
+        push(&mut ifd0, 273, 4, 1, fj_off.to_le_bytes().to_vec());
+        push(&mut ifd0, 274, 3, 1, 6u16.to_le_bytes().to_vec()); // Rotate90
+        push(&mut ifd0, 279, 4, 1, fj_len.to_le_bytes().to_vec());
+        let sub_ifds: Vec<u8> =
+            [raw_ifd_off, thumb_ifd_off].iter().flat_map(|v| v.to_le_bytes()).collect();
+        push(&mut ifd0, 330, 4, 2, sub_ifds);
+        push(&mut ifd0, 50706, 1, 4, vec![1, 4, 0, 0]);
+        let cm1: Vec<u8> = [10000i32, 0, 0, 0, 10000, 0, 0, 0, 10000]
+            .iter()
+            .flat_map(|&n| [n.to_le_bytes(), 10000i32.to_le_bytes()].concat())
+            .collect();
+        push(&mut ifd0, 50721, 10, 9, cm1);
+        let neutral: Vec<u8> = [1u32; 6].iter().flat_map(|v| v.to_le_bytes()).collect();
+        push(&mut ifd0, 50728, 5, 3, neutral);
+        push(&mut ifd0, 50778, 3, 1, 21u16.to_le_bytes().to_vec());
+        let ifd0_off = write_ifd(&mut buf, ifd0);
+        buf[4..8].copy_from_slice(&ifd0_off.to_le_bytes());
+        buf
+    }
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().unwrap();
+    let dng_path = dir.path().join("shot.dng");
+    std::fs::write(&dng_path, build_cli_test_dng()).unwrap();
+
+    // 1. Default 16-bit decode to PNG: preserves 16-bit RGB, applies Rotate90 (12x16),
+    //    writes flashraw's ICC profile, and does NOT inject a PNG cICP chunk.
+    let out_default = dir.path().join("default_16bit.png");
+    let res = Command::new(binary)
+        .args([dng_path.to_str().unwrap(), out_default.to_str().unwrap()])
+        .output()
+        .expect("default RAW decode CLI failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let decoded = image::open(&out_default).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (12, 16));
+    assert_eq!(decoded.color(), image::ColorType::Rgb16);
+    let png_bytes = std::fs::read(&out_default).unwrap();
+    assert!(png_bytes.windows(4).any(|w| w == b"iCCP"), "expected flashraw ICC profile in PNG");
+    assert!(
+        !png_bytes.windows(4).any(|w| w == b"cICP"),
+        "wondermagick must not emit cICP chunk for flashraw-decoded RAW"
+    );
+
+    // 2. `-raw-preview` flag extracts oriented embedded full JPEG preview (16x24, red).
+    let out_preview = dir.path().join("preview.png");
+    let res_prev = Command::new(binary)
+        .args(["-raw-preview", dng_path.to_str().unwrap(), out_preview.to_str().unwrap()])
+        .output()
+        .expect("-raw-preview CLI failed");
+    assert!(res_prev.status.success(), "stderr: {}", String::from_utf8_lossy(&res_prev.stderr));
+    let prev_img = image::open(&out_preview).unwrap().to_rgb8();
+    assert_eq!((prev_img.width(), prev_img.height()), (16, 24));
+    let px = prev_img.get_pixel(8, 12).0;
+    assert!(px[0] > 180 && px[2] < 80, "expected red embedded preview, got {px:?}");
+
+    // 3. `-define raw:preview=thumbnail` extracts oriented embedded thumbnail (6x8, blue).
+    let out_thumb = dir.path().join("thumb.png");
+    let res_thumb = Command::new(binary)
+        .args([
+            "-define",
+            "raw:preview=thumbnail",
+            dng_path.to_str().unwrap(),
+            out_thumb.to_str().unwrap(),
+        ])
+        .output()
+        .expect("-define raw:preview=thumbnail CLI failed");
+    assert!(res_thumb.status.success(), "stderr: {}", String::from_utf8_lossy(&res_thumb.stderr));
+    let thumb_img = image::open(&out_thumb).unwrap().to_rgb8();
+    assert_eq!((thumb_img.width(), thumb_img.height()), (6, 8));
+    let tpx = thumb_img.get_pixel(3, 4).0;
+    assert!(tpx[2] > 180 && tpx[0] < 80, "expected blue embedded thumbnail, got {tpx:?}");
+
+    // 4. `-raw` options (demosaic=half-size, color-space=display-p3, exposure=1.0, stats=true).
+    let out_opts = dir.path().join("opts.png");
+    let res_opts = Command::new(binary)
+        .args([
+            "-raw",
+            "demosaic=half-size,color-space=display-p3,exposure=1.0,stats=true",
+            dng_path.to_str().unwrap(),
+            out_opts.to_str().unwrap(),
+        ])
+        .output()
+        .expect("-raw options CLI failed");
+    assert!(res_opts.status.success(), "stderr: {}", String::from_utf8_lossy(&res_opts.stderr));
+    let stderr = String::from_utf8_lossy(&res_opts.stderr);
+    assert!(stderr.contains("flashraw:"), "expected stats on stderr, got: {stderr}");
+    let opts_img = image::open(&out_opts).unwrap();
+    assert_eq!((opts_img.width(), opts_img.height()), (6, 8));
+
+    // 5. `-list raw` documents RAW options cleanly.
+    let res_list =
+        Command::new(binary).args(["-list", "raw"]).output().expect("-list raw CLI failed");
+    assert!(res_list.status.success());
+    let stdout = String::from_utf8_lossy(&res_list.stdout);
+    assert!(stdout.contains("rgb16") && stdout.contains("preview") && stdout.contains("demosaic"));
+}

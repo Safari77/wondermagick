@@ -35,7 +35,10 @@ pub fn supports_multi_frame_output(
         return true;
     }
     match explicit {
-        Some(FileFormat::IgnoreFile) | Some(FileFormat::Jpeg2000) | Some(FileFormat::Svg) => false,
+        Some(FileFormat::IgnoreFile)
+        | Some(FileFormat::Jpeg2000)
+        | Some(FileFormat::Svg)
+        | Some(FileFormat::Raw) => false,
         Some(FileFormat::Apng) | Some(FileFormat::Pdf) => true,
         Some(FileFormat::Format(fmt)) => {
             matches!(fmt, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Tiff)
@@ -181,6 +184,9 @@ pub fn encode(
         }
         Some(FileFormat::Svg) => {
             return Err(wm_err!("SVG encoding is not supported (decoding only)"));
+        }
+        Some(FileFormat::Raw) => {
+            return Err(wm_err!("RAW encoding is not supported (decoding only)"));
         }
         Some(FileFormat::Format(fmt)) => Some(fmt),
         None => None,

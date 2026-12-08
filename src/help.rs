@@ -53,6 +53,10 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("      PNM  rw-   Portable Anymap (PBM/PGM/PPM/PAM)");
             #[cfg(feature = "qoi")]
             println!("      QOI  rw-   Quite OK Image");
+            #[cfg(feature = "raw")]
+            println!(
+                "      RAW  r--   Camera RAW (DNG/CR2/CR3/NEF/ARW/RAF/RW2/ORF/PEF/... via flashraw)"
+            );
             #[cfg(feature = "svg")]
             println!("      SVG  r--   Scalable Vector Graphics (SVG / SVGZ)");
             #[cfg(feature = "tga")]
@@ -331,9 +335,71 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             println!("Channels: rgb (master), r, g, b, luma");
             println!("Example: -curves 'rgb:0:15 64:52 192:210 255:245; b:0:20 255:235'");
         }
+        Some("raw" | "flashraw") => {
+            println!(
+                "Camera RAW decode options (`-raw <k=v,...>`, `-raw-preview`, `-define raw:<k>=<v>`):"
+            );
+            println!(
+                "  preview                   off (default), on|largest|full, smallest|thumbnail, or index"
+            );
+            println!(
+                "  output                    rgb16 (default, 16-bit display sRGB), rgba8, linear-rgb,"
+            );
+            println!(
+                "                            linear-rgb16, linear-rgb-f16, raw-u16, raw-f32, normalized, gpu-*"
+            );
+            println!(
+                "  backend                   auto (default), cpu|scalar, simd|cpu-simd, gpu|webgpu"
+            );
+            println!("  allow-software-gpu        false (default) | true");
+            println!("  threads                   auto (default) | N");
+            println!("  region                    WxH+X+Y (sensor-buffer coordinates) | none");
+            println!(
+                "  tile                      <index> (independently decodable tile/strip) | none"
+            );
+            println!("  crop                      true (default) | false");
+            println!(
+                "  demosaic                  auto (default), ahd, edge-aware, bilinear, half-size, ppg, rcd"
+            );
+            println!(
+                "  highlights                auto (default), clip, neutral, blend, reconstruct"
+            );
+            println!("  tone                      auto (default), standard, linear");
+            println!("  white-balance (wb)        as-shot (default), auto, daylight");
+            println!("  wb-multipliers (wb-mul)   R:G:B positive floats (e.g. 2.1:1.0:1.5) | none");
+            println!("  noise-reduction (nr)      auto (default), off, low, medium, high");
+            println!("  luma-nr / chroma-nr       0.0..=1.0 (default: 0.0)");
+            println!("  chromatic-aberration (ca) false (default) | true");
+            println!("  apply-opcodes (opcodes)   true (default) | false");
+            println!("  lens-correction (lens)    off (default), camera, on");
+            println!("  lens-distortion           true|false; lens-distortion-strength=0..=2");
+            println!("  lens-ca                   true|false; lens-ca-strength=0..=2");
+            println!("  lens-vignetting           true|false; lens-vignetting-strength=0..=2");
+            println!("  lens-crop                 preserve (default), auto, expand");
+            println!("  lens-resampling           bicubic (default), bilinear, lanczos3");
+            println!("  lens-experimental         false (default) | true");
+            println!(
+                "  apply-gain-table-map      false (default) | true (linear-rgb / linear-rgb-f16)"
+            );
+            println!("  corruption-policy         recover (default), strict");
+            println!("  exposure (ev)             -32.0..=32.0 EV (default: 0.0)");
+            println!("  black-point / white-point linear units (default: 0.0 / 1.0)");
+            println!("  preview-fallback          false (default) | true");
+            println!(
+                "  color-space               srgb (default), display-p3, adobe-rgb, prophoto, rec2020"
+            );
+            println!("  output-profile            <path.icc> | none");
+            println!("  output-intent             perceptual, relative, saturation, absolute");
+            println!("  black-point-compensation  false (default) | true (alias: bpc)");
+            println!("  camera-profile (dcp)      embedded | <path.dcp> | none");
+            println!("  max-samples / max-dimension / max-output-pixels / max-memory");
+            println!(
+                "  stats                     false (default) | true (print decode timings to stderr)"
+            );
+        }
         _ => {
             println!(
-                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf, dewarp, develop, hsl, bw-mix, curves"
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf, dewarp, develop, hsl, bw-mix, curves, raw"
             );
         }
     }

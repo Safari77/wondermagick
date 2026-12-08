@@ -177,6 +177,8 @@ pub enum Arg {
     ExposureFuse,
     MedianStack,
     FocusStack,
+    Raw,
+    RawPreview,
 }
 
 impl Arg {
@@ -307,6 +309,8 @@ impl Arg {
             Arg::ExposureFuse => matches!(sign, ArgSign::Plus),
             Arg::MedianStack => matches!(sign, ArgSign::Plus),
             Arg::FocusStack => matches!(sign, ArgSign::Plus),
+            Arg::Raw => matches!(sign, ArgSign::Minus),
+            Arg::RawPreview => false,
         }
     }
 
@@ -608,6 +612,12 @@ impl Arg {
             }
             Arg::FocusStack => {
                 "merge focus brackets via local Laplacian/gradient focus maps and pyramid blending (-focus-stack or +focus-stack radius=3,smoothness=1.5,power=4,hard=false,levels=auto)"
+            }
+            Arg::Raw => {
+                "configure camera RAW decoding via flashraw (default 16-bit rgb16; e.g. 'preview|output=rgb16|rgba8|linear-rgb|linear-rgb16|linear-rgb-f16|raw-u16|raw-f32|normalized,demosaic=auto|ahd|edge-aware|bilinear|half-size|ppg|rcd,highlights=auto|clip|neutral|blend|reconstruct,tone=auto|standard|linear,wb=as-shot|auto|daylight,exposure=EV,color-space=srgb|display-p3|adobe-rgb|prophoto|rec2020,lens=on|camera|off,...'; run '-list raw' for all options; +raw resets)"
+            }
+            Arg::RawPreview => {
+                "use embedded JPEG/RGB preview when decoding camera RAW files (+raw-preview restores full RAW sensor decoding)"
             }
         }
     }

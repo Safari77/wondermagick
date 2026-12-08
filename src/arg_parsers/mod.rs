@@ -27,6 +27,8 @@ mod identify_format;
 pub use identify_format::{IdentifyFormat, Token, Var};
 mod limits;
 pub use limits::*;
+mod raw;
+pub use raw::*;
 mod filter;
 pub use filter::*;
 mod blur_geometry;

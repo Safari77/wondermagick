@@ -6,26 +6,47 @@ use image::{Delay, DynamicImage, ImageFormat, ImageReader, ImageReaderOptions};
 
 use crate::{
     arg_parsers::{
-        Color, Density, DensityUnits, FileFormat, FrameSelection, Location, ResizeGeometry,
-        ResourceLimits,
+        Color, Density, DensityUnits, FileFormat, FrameSelection, Location, RawDecodeConfig,
+        ResizeGeometry, ResourceLimits,
     },
     error::MagickError,
     image::{FrameMeta, Image, InputProperties},
+    operations::ProfileIntent,
     wm_err, wm_try,
 };
 
 /// Input-time decode modifiers captured from CLI options preceding an input file.
-#[derive(Debug, Default, Clone, Copy)]
-#[cfg_attr(
-    not(feature = "svg"),
-    expect(dead_code, reason = "decode options are currently consumed by the SVG decoder")
-)]
+#[derive(Debug, Default, Clone)]
 pub struct DecodeOptions {
+    #[cfg_attr(
+        not(feature = "svg"),
+        expect(dead_code, reason = "density is consumed by the SVG decoder")
+    )]
     pub density: Option<Density>,
+    #[cfg_attr(
+        not(feature = "svg"),
+        expect(dead_code, reason = "units is consumed by the SVG decoder")
+    )]
     pub units: DensityUnits,
+    #[cfg_attr(
+        not(feature = "svg"),
+        expect(dead_code, reason = "background is consumed by the SVG decoder")
+    )]
     pub background: Option<Color>,
     /// Optional target resize geometry fused directly into vector rasterization (e.g. SVG).
     pub resize: Option<ResizeGeometry>,
+    /// Rendering intent modifier (`-intent`), used as fallback for RAW ICC output profiles.
+    #[cfg_attr(
+        not(feature = "raw"),
+        expect(dead_code, reason = "intent is consumed by the RAW decoder")
+    )]
+    pub intent: ProfileIntent,
+    /// Camera RAW decode options (`-raw`, `-raw-preview`, `-define raw:...`).
+    #[cfg_attr(
+        not(feature = "raw"),
+        expect(dead_code, reason = "raw options are consumed by the RAW decoder")
+    )]
+    pub raw: RawDecodeConfig,
 }
 
 /// Decoded image frames along with whether `DecodeOptions::resize` was already applied during decode.
@@ -83,6 +104,11 @@ pub fn decode_all(
             let _ = options;
             return Err(wm_err!("SVG support is disabled at compile time"));
         }
+        #[cfg(not(feature = "raw"))]
+        Some(FileFormat::Raw) => {
+            let _ = options;
+            return Err(wm_err!("RAW support is disabled at compile time"));
+        }
         _ => read_location_bytes(location, limits)?,
     };
 
@@ -94,10 +120,17 @@ pub fn decode_all(
         },
         #[cfg(feature = "svg")]
         Some(FileFormat::Svg) => DecodedFrames {
-            frames: vec![decode_svg(&raw_bytes, location, options, limits)?],
+            frames: vec![decode_svg(&raw_bytes, location, &options, limits)?],
             resize_applied: options.resize.is_some(),
         },
-        _ => decode_auto(&raw_bytes, location, format, options, limits, start)?,
+        #[cfg(feature = "raw")]
+        Some(FileFormat::Raw) => DecodedFrames {
+            frames: vec![crate::raw_decode::decode_raw(
+                &raw_bytes, location, &options, limits, start,
+            )?],
+            resize_applied: false,
+        },
+        _ => decode_auto(&raw_bytes, location, format, &options, limits, start)?,
     };
 
     if decoded.frames.is_empty() {
@@ -125,7 +158,7 @@ fn decode_auto(
     raw_bytes: &[u8],
     location: &Location,
     format: Option<FileFormat>,
-    options: DecodeOptions,
+    options: &DecodeOptions,
     limits: &ResourceLimits,
     start: Instant,
 ) -> Result<DecodedFrames, MagickError> {
@@ -149,7 +182,14 @@ fn decode_auto(
             resize_applied: options.resize.is_some(),
         });
     }
-    #[cfg(not(feature = "svg"))]
+    #[cfg(feature = "raw")]
+    if explicit_format.is_none()
+        && let Some(img) =
+            crate::raw_decode::try_decode_raw_auto(raw_bytes, location, options, limits, start)?
+    {
+        return Ok(DecodedFrames { frames: vec![img], resize_applied: false });
+    }
+    #[cfg(not(any(feature = "svg", feature = "raw")))]
     let _ = options;
 
     let detected_format = match explicit_format {
@@ -694,7 +734,7 @@ fn is_gzip_bytes(bytes: &[u8]) -> bool {
 fn decode_svg(
     bytes: &[u8],
     location: &Location,
-    options: DecodeOptions,
+    options: &DecodeOptions,
     limits: &ResourceLimits,
 ) -> Result<Image, MagickError> {
     const CSS_DEFAULT_DPI: f32 = 96.0;
@@ -866,7 +906,7 @@ mod svg_tests {
         let img = decode_svg(
             SAMPLE_SVG.as_bytes(),
             &Location::Path("sample.svg".into()),
-            DecodeOptions::default(),
+            &DecodeOptions::default(),
             &ResourceLimits::default(),
         )
         .expect("SVG decode should succeed");
@@ -892,12 +932,12 @@ mod svg_tests {
             density: Some(Density { x: 192, y: 96 }),
             units: DensityUnits::PixelsPerInch,
             background: Some(Color::from_rgba8(10, 20, 240, 255)),
-            resize: None,
+            ..DecodeOptions::default()
         };
         let img = decode_svg(
             SAMPLE_SVG.as_bytes(),
             &Location::Path("scaled.svg".into()),
-            opts,
+            &opts,
             &ResourceLimits::default(),
         )
         .expect("scaled SVG decode should succeed");
@@ -911,13 +951,12 @@ mod svg_tests {
         let ppcm_opts = DecodeOptions {
             density: Some(Density { x: 96, y: 96 }),
             units: DensityUnits::PixelsPerCentimeter,
-            background: None,
-            resize: None,
+            ..DecodeOptions::default()
         };
         let ppcm_img = decode_svg(
             SAMPLE_SVG.as_bytes(),
             &Location::Path("metric.svg".into()),
-            ppcm_opts,
+            &ppcm_opts,
             &ResourceLimits::default(),
         )
         .expect("PPCM SVG decode should succeed");
@@ -957,7 +996,7 @@ mod svg_tests {
         let err = decode_svg(
             huge_svg,
             &Location::Path("huge.svg".into()),
-            DecodeOptions::default(),
+            &DecodeOptions::default(),
             &limits,
         )
         .expect_err("oversized SVG must be rejected by width limit");
@@ -969,7 +1008,7 @@ mod svg_tests {
         let bad = decode_svg(
             b"<svg><unclosed>",
             &Location::Path("bad.svg".into()),
-            DecodeOptions::default(),
+            &DecodeOptions::default(),
             &ResourceLimits::default(),
         );
         assert!(bad.is_err());
@@ -987,7 +1026,7 @@ mod svg_tests {
         let img = decode_svg(
             svg_with_ext_ref.as_bytes(),
             &Location::Path(dir.path().join("ref.svg")),
-            DecodeOptions::default(),
+            &DecodeOptions::default(),
             &ResourceLimits::default(),
         )
         .expect("SVG with ignored external href should still decode");
@@ -1004,7 +1043,7 @@ mod svg_tests {
         let fit = decode_svg(
             SAMPLE_SVG.as_bytes(),
             &Location::Path("sample.svg".into()),
-            DecodeOptions {
+            &DecodeOptions {
                 resize: Some(ResizeGeometry::from_str("200x200").unwrap()),
                 ..DecodeOptions::default()
             },
@@ -1016,7 +1055,7 @@ mod svg_tests {
         let exact = decode_svg(
             SAMPLE_SVG.as_bytes(),
             &Location::Path("sample.svg".into()),
-            DecodeOptions {
+            &DecodeOptions {
                 resize: Some(ResizeGeometry::from_str("100x100!").unwrap()),
                 ..DecodeOptions::default()
             },
@@ -1029,7 +1068,7 @@ mod svg_tests {
         let combo = decode_svg(
             SAMPLE_SVG.as_bytes(),
             &Location::Path("sample.svg".into()),
-            DecodeOptions {
+            &DecodeOptions {
                 density: Some(Density { x: 192, y: 192 }),
                 resize: Some(ResizeGeometry::from_str("200%").unwrap()),
                 ..DecodeOptions::default()
@@ -1049,7 +1088,7 @@ mod svg_tests {
         let crisp = decode_svg(
             circle_svg.as_bytes(),
             &Location::Path("circle.svg".into()),
-            DecodeOptions {
+            &DecodeOptions {
                 background: Some(Color::WHITE),
                 resize: Some(ResizeGeometry::from_str("256x256").unwrap()),
                 ..DecodeOptions::default()

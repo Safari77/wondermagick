@@ -21,4 +21,6 @@ mod image;
 mod init;
 mod operations;
 mod plan;
+#[cfg(feature = "raw")]
+mod raw_decode;
 mod utils;
