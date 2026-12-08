@@ -29,6 +29,7 @@ pub(crate) use resize::compute_dimensions_for_size;
 mod skeleton;
 mod unsharpen;
 pub use despeckle::DespeckleConfig;
+pub use unsharpen::{HighPassConfig, SmartSharpenConfig};
 mod normalize_background;
 pub use normalize_background::NormalizeBackgroundConfig;
 mod bm3d;
@@ -172,6 +173,8 @@ pub enum Operation {
     Curves(CurvesConfig),
     Hsl(HslConfig),
     BwMix(BwMixConfig),
+    SmartSharpen(SmartSharpenConfig),
+    HighPass(HighPassConfig),
 }
 
 impl Operation {
@@ -258,6 +261,8 @@ impl Operation {
             Operation::Curves(config) => develop::apply_curves(image, config),
             Operation::Hsl(config) => hsl::apply_hsl(image, config),
             Operation::BwMix(config) => hsl::apply_bw_mix(image, config),
+            Operation::SmartSharpen(config) => unsharpen::smart_sharpen(image, config),
+            Operation::HighPass(config) => unsharpen::high_pass(image, config),
         }
     }
 
@@ -361,7 +366,7 @@ impl Operation {
                 cfg.background = mods.background.unwrap_or(crate::arg_parsers::Color::WHITE);
             }
             Tone(_) | Vibrance(_) | Clarity(_) | Texture(_) | Dehaze(_) | WhiteBalance(_)
-            | ColorGrade(_) | Curves(_) | Hsl(_) | BwMix(_) => (),
+            | ColorGrade(_) | Curves(_) | Hsl(_) | BwMix(_) | SmartSharpen(_) | HighPass(_) => (),
         }
     }
 }

@@ -269,6 +269,10 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
             );
             println!("  -hsl            8-band Hue/Saturation/Luminance mixer");
             println!("  -bw-mix         8-band hue-targeted black-and-white color mix");
+            println!(
+                "  -smart-sharpen  amount=0..5|0..500%, radius=0.1..50, mask=0..100[, threshold=0..1][, preview=mask]"
+            );
+            println!("  -high-pass      radius=0.1..200[, gain=0..5][, luma|rgb]");
         }
         Some("hsl") => {
             println!("8-band HSL Color Mixer bands:");

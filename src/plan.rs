@@ -25,14 +25,15 @@ use crate::{
         BorderConfig, BrightnessContrastConfig, BwMixConfig, CanvasConfig, ClaheConfig,
         ClarityConfig, ColorGradeConfig, ComposeMethod, CompositeConfig, ConnectedComponentsConfig,
         CurvesConfig, DehazeConfig, DeskewConfig, DespeckleConfig, DewarpConfig, DissolveConfig,
-        ExtentConfig, FxConfig, GammaConfig, HslConfig, LayersMethod, LevelConfig, LutConfig,
-        MaskShapeConfig, ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
-        NormalizeBackgroundConfig, OpaqueConfig, Operation, PerspectiveConfig, PhansalkarConfig,
-        ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
-        RoundCornersConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SmartCropConfig,
-        SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TextureConfig, ToneConfig,
-        TonemapConfig, TransparentConfig, TrimConfig, VibranceConfig, WatermarkConfig,
-        WhiteBalanceConfig, WolfJolionConfig, parse_delay_ms, parse_loop_count,
+        ExtentConfig, FxConfig, GammaConfig, HighPassConfig, HslConfig, LayersMethod, LevelConfig,
+        LutConfig, MaskShapeConfig, ModulateConfig, MonochromeConfig, MontageConfig,
+        MorphologyConfig, NormalizeBackgroundConfig, OpaqueConfig, Operation, PerspectiveConfig,
+        PhansalkarConfig, ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig,
+        RewriteOperation, RotateConfig, RoundCornersConfig, SauvolaConfig, ShaveConfig,
+        SigmoidalContrastConfig, SmartCropConfig, SmartSharpenConfig, SpliceConfig, StackOperation,
+        StripProfileConfig, TextConfig, TextureConfig, ToneConfig, TonemapConfig,
+        TransparentConfig, TrimConfig, VibranceConfig, WatermarkConfig, WhiteBalanceConfig,
+        WolfJolionConfig, parse_delay_ms, parse_loop_count,
     },
     wm_try,
 };
@@ -902,6 +903,22 @@ impl ExecutionPlan {
                     .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for bw-mix"))?;
                 let config = BwMixConfig::parse_arg(s)?;
                 self.add_operation(Operation::BwMix(config));
+            }
+            Arg::SmartSharpen => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for smart-sharpen"))?;
+                let config = SmartSharpenConfig::parse_arg(s)?;
+                self.add_operation(Operation::SmartSharpen(config));
+            }
+            Arg::HighPass => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for high-pass"))?;
+                let config = HighPassConfig::parse_arg(s)?;
+                self.add_operation(Operation::HighPass(config));
             }
         };
 

@@ -166,6 +166,8 @@ pub enum Arg {
     Curves,
     Hsl,
     BwMix,
+    SmartSharpen,
+    HighPass,
 }
 
 impl Arg {
@@ -285,6 +287,8 @@ impl Arg {
             Arg::Curves => true,
             Arg::Hsl => true,
             Arg::BwMix => true,
+            Arg::SmartSharpen => true,
+            Arg::HighPass => true,
         }
     }
 
@@ -553,6 +557,12 @@ impl Arg {
             }
             Arg::BwMix => {
                 "hue-targeted black-and-white color mix (default|red|orange|yellow|green|blue|cyan|infrared|portrait|landscape|high-contrast or band=-200..200 overrides, e.g. 'landscape,blue=-70')"
+            }
+            Arg::SmartSharpen => {
+                "edge-masked Oklab-L luminance sharpening (default or [amount=0..5|0..500%][,radius=0.1..50][,mask=0..100][,threshold=0..1|0..100%][,preview=mask])"
+            }
+            Arg::HighPass => {
+                "neutral-gray High-Pass detail filter for blend-mode sharpening (default or [radius=0.1..200][,gain=0..5|0..500%][,luma|rgb])"
             }
         }
     }

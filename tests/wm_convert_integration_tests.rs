@@ -1787,3 +1787,69 @@ fn test_photo_develop_core_and_hsl_mixer_cli() {
         assert!(!out.stdout.is_empty(), "-list {topic} should print help");
     }
 }
+
+#[test]
+fn test_smart_sharpen_and_high_pass_composite_cli() {
+    let _guard = LOCK.lock().unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("edge16.png");
+
+    // 48x24 16-bit image with a flat left region and sharp step edge at x=24.
+    let buf = image::ImageBuffer::from_fn(48, 24, |x, _| {
+        if x < 24 {
+            image::Rgb([16000u16, 18000, 22000])
+        } else {
+            image::Rgb([48000u16, 42000, 36000])
+        }
+    });
+    image::DynamicImage::ImageRgb16(buf).save(&src_path).expect("save edge16.png");
+
+    // 1. Edge-masked Oklab-L sharpening preserves 16-bit depth and boosts contrast at the edge.
+    let sharpened_path = dir.path().join("smart_sharpened.png");
+    let res = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "-smart-sharpen",
+            "amount=1.4,radius=1.5,mask=50",
+            sharpened_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("smart-sharpen CLI failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let out_ss = image::open(&sharpened_path).expect("open smart_sharpened.png");
+    let rgb16 = out_ss.as_rgb16().expect("smart-sharpen must preserve 16-bit RGB");
+    assert!(rgb16.get_pixel(24, 12)[0] > 48000, "bright side of edge should be sharpened");
+    assert!(rgb16.get_pixel(2, 12)[0].abs_diff(16000) <= 5, "flat region should remain protected");
+
+    // 2. High-Pass filter paired with -compose linear-light and -dissolve on cloned stack layer.
+    let hp_comp_path = dir.path().join("high_pass_composite.png");
+    let res_hp = Command::new(binary)
+        .args([
+            src_path.to_str().unwrap(),
+            "(",
+            "+clone",
+            "-high-pass",
+            "2.5,luma",
+            ")",
+            "-compose",
+            "linear-light",
+            "-dissolve",
+            "60%",
+            "-composite",
+            hp_comp_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("high-pass composite CLI failed");
+    assert!(res_hp.status.success(), "stderr: {}", String::from_utf8_lossy(&res_hp.stderr));
+    let out_hp = image::open(&hp_comp_path).expect("open high_pass_composite.png");
+    let hp_rgb16 = out_hp
+        .as_rgb16()
+        .expect("high-pass composite on opaque 16-bit input must preserve 16-bit RGB depth");
+    assert!(hp_rgb16.get_pixel(24, 12)[0] > 48000, "high-pass linear-light should boost edge");
+    assert!(
+        hp_rgb16.get_pixel(2, 12)[0].abs_diff(16000) <= 10,
+        "neutral gray high-pass should leave flat region unchanged"
+    );
+}

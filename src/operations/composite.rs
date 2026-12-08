@@ -15,7 +15,8 @@ use crate::{
     image::Image,
     operations::{
         pixel_format::{
-            BitPrecision, from_rgba_f32_raw, linear_to_srgb, srgb_to_oklab_f32, to_rgba_f32_raw,
+            BitPrecision, from_rgba_f32_raw, oklab_to_srgb_gamut_mapped, srgb_to_oklab_f32,
+            to_rgba_f32_raw,
         },
         resize::resize_to_exact,
         rotate::{rotate_pixels, rotate_rgba8},
@@ -274,50 +275,6 @@ fn w3c_set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
         out[i_max] = s;
     }
     out
-}
-
-/// Converts an Oklab color to sRGB `[0, 1]^3`, bisecting chroma at constant `(L, h)` if out of gamut.
-#[inline]
-fn oklab_to_srgb_gamut_mapped(lab: Oklab) -> [f32; 3] {
-    const GAMUT_EPS: f32 = 1e-5;
-
-    let l = lab.l.clamp(0.0, 1.0);
-    if l <= 0.0 {
-        return [0.0, 0.0, 0.0];
-    }
-    if l >= 1.0 {
-        return [1.0, 1.0, 1.0];
-    }
-
-    let lin = oklab::oklab_to_linear_srgb(Oklab { l, a: lab.a, b: lab.b });
-    let in_gamut_fast = lin.r >= -GAMUT_EPS
-        && lin.r <= 1.0 + GAMUT_EPS
-        && lin.g >= -GAMUT_EPS
-        && lin.g <= 1.0 + GAMUT_EPS
-        && lin.b >= -GAMUT_EPS
-        && lin.b <= 1.0 + GAMUT_EPS;
-
-    let mapped = if in_gamut_fast {
-        lin
-    } else {
-        let mut lo = 0.0f32;
-        let mut hi = 1.0f32;
-        for _ in 0..16 {
-            let mid = 0.5 * (lo + hi);
-            let probe = oklab::oklab_to_linear_srgb(Oklab { l, a: lab.a * mid, b: lab.b * mid });
-            if (0.0..=1.0).contains(&probe.r)
-                && (0.0..=1.0).contains(&probe.g)
-                && (0.0..=1.0).contains(&probe.b)
-            {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        oklab::oklab_to_linear_srgb(Oklab { l, a: lab.a * lo, b: lab.b * lo })
-    };
-
-    [linear_to_srgb(mapped.r), linear_to_srgb(mapped.g), linear_to_srgb(mapped.b)]
 }
 
 #[inline]

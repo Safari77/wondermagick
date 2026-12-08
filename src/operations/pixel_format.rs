@@ -72,6 +72,51 @@ pub(crate) fn oklab_to_srgb_arr(lab: Oklab) -> [f32; 3] {
     [rgb.r.clamp(0.0, 1.0), rgb.g.clamp(0.0, 1.0), rgb.b.clamp(0.0, 1.0)]
 }
 
+/// Converts an Oklab color to sRGB `[0, 1]^3`, bisecting chroma at constant `(L, h)` if out of
+/// gamut so lightness and hue are preserved without channel-clipping shifts.
+#[inline]
+pub(crate) fn oklab_to_srgb_gamut_mapped(lab: Oklab) -> [f32; 3] {
+    const GAMUT_EPS: f32 = 1e-5;
+
+    let l = lab.l.clamp(0.0, 1.0);
+    if l <= 0.0 {
+        return [0.0, 0.0, 0.0];
+    }
+    if l >= 1.0 {
+        return [1.0, 1.0, 1.0];
+    }
+
+    let lin = oklab::oklab_to_linear_srgb(Oklab { l, a: lab.a, b: lab.b });
+    let in_gamut_fast = lin.r >= -GAMUT_EPS
+        && lin.r <= 1.0 + GAMUT_EPS
+        && lin.g >= -GAMUT_EPS
+        && lin.g <= 1.0 + GAMUT_EPS
+        && lin.b >= -GAMUT_EPS
+        && lin.b <= 1.0 + GAMUT_EPS;
+
+    let mapped = if in_gamut_fast {
+        lin
+    } else {
+        let mut lo = 0.0f32;
+        let mut hi = 1.0f32;
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            let probe = oklab::oklab_to_linear_srgb(Oklab { l, a: lab.a * mid, b: lab.b * mid });
+            if (0.0..=1.0).contains(&probe.r)
+                && (0.0..=1.0).contains(&probe.g)
+                && (0.0..=1.0).contains(&probe.b)
+            {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        oklab::oklab_to_linear_srgb(Oklab { l, a: lab.a * lo, b: lab.b * lo })
+    };
+
+    [linear_to_srgb(mapped.r), linear_to_srgb(mapped.g), linear_to_srgb(mapped.b)]
+}
+
 /// Applies a per-pixel normalized `[0, 1]` RGB transform in parallel, preserving native bit depth
 /// (8-bit, 16-bit, 32-bit float) and alpha channels.
 ///
