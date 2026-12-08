@@ -21,7 +21,7 @@ use crate::{
     },
     wm_err,
 };
-use bm3d_core::{
+use bm3d_gat::{
     Bm3dDeblurConfig as CoreDeblurConfig, bm3d_deblur, boxcar_psf, estimate_white_noise_sigma,
     gaussian_psf,
 };

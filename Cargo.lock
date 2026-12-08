@@ -216,8 +216,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "bm3d_core"
+name = "bm3d_gat"
 version = "0.13.0"
+source = "git+https://github.com/Safari77/bm3d_gat#f68bac3fe8adcfd58f43681ad6e15f58a9ebac77"
 dependencies = [
  "ndarray",
  "num-traits",
@@ -2528,7 +2529,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "wondermagick"
 version = "0.1.0"
 dependencies = [
- "bm3d_core",
+ "bm3d_gat",
  "bytemuck",
  "cosmic-text",
  "current_platform",

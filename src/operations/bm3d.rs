@@ -11,7 +11,7 @@ use crate::{
     },
     wm_err,
 };
-use bm3d_core::{
+use bm3d_gat::{
     Bm3dGatConfig, Bm3dPlans, PoissonGaussianParams, bm3d_gat_denoise_with_plans,
     estimate_white_noise_sigma,
 };
