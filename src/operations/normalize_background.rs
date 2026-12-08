@@ -1,5 +1,14 @@
-use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image};
-use image::{DynamicImage, GrayImage, Luma, imageops};
+use crate::{
+    arg_parse_err::ArgParseErr,
+    error::MagickError,
+    image::Image,
+    operations::{
+        blur::gaussian_blur_plane_f32,
+        pixel_format::{extract_rgb_f32, luma_f32_matching},
+    },
+    wm_err,
+};
+use rayon::prelude::*;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizeBackgroundConfig {
@@ -28,6 +37,42 @@ impl NormalizeBackgroundConfig {
     }
 }
 
+/// Bilinearly resamples a single `f32` plane from `(src_w, src_h)` to `(dst_w, dst_h)`.
+fn resize_plane_bilinear(
+    src: &[f32],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<f32> {
+    let mut dst = vec![0.0f32; dst_w * dst_h];
+    let sx_scale = src_w as f32 / dst_w as f32;
+    let sy_scale = src_h as f32 / dst_h as f32;
+    let max_x = src_w - 1;
+    let max_y = src_h - 1;
+
+    dst.par_chunks_exact_mut(dst_w).enumerate().for_each(|(y, row)| {
+        let sy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, max_y as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(max_y);
+        let fy = sy - y0 as f32;
+        let row0 = &src[y0 * src_w..(y0 + 1) * src_w];
+        let row1 = &src[y1 * src_w..(y1 + 1) * src_w];
+
+        for (x, out) in row.iter_mut().enumerate() {
+            let sx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, max_x as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(max_x);
+            let fx = sx - x0 as f32;
+            let top = row0[x0] + (row0[x1] - row0[x0]) * fx;
+            let bot = row1[x0] + (row1[x1] - row1[x0]) * fx;
+            *out = top + (bot - top) * fy;
+        }
+    });
+
+    dst
+}
+
 pub fn normalize_background(
     image: &mut Image,
     config: &NormalizeBackgroundConfig,
@@ -36,38 +81,33 @@ pub fn normalize_background(
         return Ok(());
     }
 
-    let input = image.pixels.to_luma8();
-    let (width, height) = input.dimensions();
-
-    // STEP 1: Fast Background Estimation
-    // Shrink the image by 4x. This makes the blur 16x faster.
-    let small_w = (width / 4).max(1);
-    let small_h = (height / 4).max(1);
-
-    let small_img = imageops::resize(&input, small_w, small_h, imageops::FilterType::Nearest);
-
-    // Blur the tiny image. We divide the radius by 4 to match the new scale.
-    let blur_sigma = (config.radius as f32) / 4.0;
-    let blurred_small = imageops::blur(&small_img, blur_sigma);
-
-    // Blow it back up to full size to act as our Illumination Map
-    let bg_map = imageops::resize(&blurred_small, width, height, imageops::FilterType::Triangle);
-
-    // STEP 2: Image Arithmetic (Division)
-    let mut output = GrayImage::new(width, height);
-
-    for y in 0..height {
-        for x in 0..width {
-            let orig = input.get_pixel(x, y)[0] as f32;
-            let bg = bg_map.get_pixel(x, y)[0] as f32;
-
-            // Reflectance = (Original / Background) * 255
-            let norm = if bg > 0.0 { (orig / bg) * 255.0 } else { orig };
-
-            output.put_pixel(x, y, Luma([norm.clamp(0.0, 255.0) as u8]));
-        }
+    let width = image.pixels.width() as usize;
+    let height = image.pixels.height() as usize;
+    if width == 0 || height == 0 {
+        return Ok(());
     }
 
-    image.pixels = DynamicImage::ImageLuma8(output);
+    let rgb = extract_rgb_f32(&image.pixels);
+    let luma: Vec<f32> =
+        rgb.par_iter().map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).collect();
+
+    // STEP 1: Fast Background Estimation at 1/4 resolution in full f32 precision.
+    let small_w = (width / 4).max(1);
+    let small_h = (height / 4).max(1);
+    let small = resize_plane_bilinear(&luma, width, height, small_w, small_h);
+    let blur_sigma = (config.radius as f32) / 4.0;
+    let blurred_small = gaussian_blur_plane_f32(&small, small_w, small_h, blur_sigma);
+    let bg_map = resize_plane_bilinear(&blurred_small, small_w, small_h, width, height);
+
+    // STEP 2: Reflectance = Original / Background
+    let norm: Vec<f32> = luma
+        .par_iter()
+        .zip(bg_map.par_iter())
+        .map(|(&orig, &bg)| if bg > 1e-6 { (orig / bg).clamp(0.0, 1.0) } else { orig })
+        .collect();
+
+    image.pixels = luma_f32_matching(&norm, &image.pixels)
+        .ok_or_else(|| wm_err!("failed to allocate normalize-background buffer"))?;
+    image.set_color_type_from_pixels();
     Ok(())
 }

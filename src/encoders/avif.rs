@@ -2,7 +2,7 @@ use std::io::Write;
 
 use image::codecs::avif::{AvifEncoder, ColorSpace};
 
-use crate::encoders::common::write_metadata;
+use crate::encoders::common::{to_8bit_rgb_maybe_a, write_metadata};
 use crate::{error::MagickError, image::Image, plan::Modifiers, wm_err, wm_try};
 
 pub fn encode<W: Write>(
@@ -39,8 +39,8 @@ pub fn encode<W: Write>(
     }
 
     write_metadata(&mut encoder, image);
-    // ravif already discards alpha channel automatically if all pixels are opaque,
-    // so no need to explicitly convert on our end
-    wm_try!(image.pixels.write_with_encoder(encoder));
+    // `image::codecs::avif::AvifEncoder` only accepts 8-bit RGB/RGBA; coerce 16-bit/luma/f32 inputs.
+    let pixels = to_8bit_rgb_maybe_a(&image.pixels);
+    wm_try!(pixels.write_with_encoder(encoder));
     Ok(())
 }

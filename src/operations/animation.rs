@@ -3,12 +3,16 @@
 
 use std::{ffi::OsStr, str::FromStr};
 
-use image::{DynamicImage, Rgba, RgbaImage};
+use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
 use rayon::prelude::*;
 
 use crate::{
-    arg_parse_err::ArgParseErr, arg_parsers::Color, error::MagickError, image::Image,
-    operations::ComposeMethod, wm_err,
+    arg_parse_err::ArgParseErr,
+    arg_parsers::Color,
+    error::MagickError,
+    image::Image,
+    operations::{ComposeMethod, pixel_format::BitPrecision},
+    wm_err,
 };
 
 /// Parses ImageMagick `-delay <ticks>[x<ticks_per_second>]` (or `<N>ms`) into milliseconds.
@@ -106,37 +110,73 @@ impl TryFrom<&OsStr> for LayersMethod {
     }
 }
 
-/// Normalizes all frames onto a uniform RGBA8 canvas (`max_w x max_h`) so every frame is a
-/// self-contained image ready for resizing, cropping, filtering, or splitting.
+/// Normalizes all frames onto a uniform RGBA canvas (`max_w x max_h`) preserving 16-bit depth
+/// when any frame is higher than 8-bit.
 pub fn coalesce(sequence: &mut [Image]) -> Result<(), MagickError> {
     if sequence.is_empty() {
         return Err(wm_err!("-coalesce requires at least 1 image on the stack"));
     }
     let max_w = sequence.iter().map(|i| i.pixels.width()).max().unwrap_or(1).max(1);
     let max_h = sequence.iter().map(|i| i.pixels.height()).max().unwrap_or(1).max(1);
+    let high_bit = BitPrecision::max_of(sequence.iter()) != BitPrecision::U8;
 
     for img in sequence.iter_mut() {
-        let rgba = img.pixels.to_rgba8();
-        let full = if rgba.width() == max_w && rgba.height() == max_h {
-            rgba
+        if high_bit {
+            let rgba16 = img.pixels.to_rgba16();
+            let full = if rgba16.width() == max_w && rgba16.height() == max_h {
+                rgba16
+            } else {
+                let mut canvas = ImageBuffer::<Rgba<u16>, Vec<u16>>::from_pixel(
+                    max_w,
+                    max_h,
+                    Rgba([0, 0, 0, 0]),
+                );
+                image::imageops::replace(&mut canvas, &rgba16, 0, 0);
+                canvas
+            };
+            img.pixels = DynamicImage::ImageRgba16(full);
         } else {
-            let mut canvas = RgbaImage::from_pixel(max_w, max_h, Rgba([0, 0, 0, 0]));
-            image::imageops::replace(&mut canvas, &rgba, 0, 0);
-            canvas
-        };
-        img.pixels = DynamicImage::ImageRgba8(full);
+            let rgba = img.pixels.to_rgba8();
+            let full = if rgba.width() == max_w && rgba.height() == max_h {
+                rgba
+            } else {
+                let mut canvas = RgbaImage::from_pixel(max_w, max_h, Rgba([0, 0, 0, 0]));
+                image::imageops::replace(&mut canvas, &rgba, 0, 0);
+                canvas
+            };
+            img.pixels = DynamicImage::ImageRgba8(full);
+        }
         img.set_color_type_from_pixels();
     }
     Ok(())
 }
 
 /// Optimizes consecutive animation frames by turning pixels identical to the previous frame
-/// transparent (for smaller GIF/APNG/WebP delta encoding).
+/// transparent (for smaller GIF/APNG/WebP delta encoding), preserving 16-bit precision when used.
 pub fn deconstruct(sequence: &mut [Image]) -> Result<(), MagickError> {
     if sequence.len() <= 1 {
         return Ok(());
     }
     coalesce(sequence)?;
+
+    if BitPrecision::max_of(sequence.iter()) != BitPrecision::U8 {
+        let prev_buffers: Vec<Vec<u16>> =
+            sequence.iter().map(|i| i.pixels.to_rgba16().into_raw()).collect();
+
+        for idx in 1..sequence.len() {
+            let prev = &prev_buffers[idx - 1];
+            if let DynamicImage::ImageRgba16(cur) = &mut sequence[idx].pixels {
+                cur.as_mut().par_chunks_exact_mut(4).zip(prev.par_chunks_exact(4)).for_each(
+                    |(c_px, p_px)| {
+                        if c_px == p_px {
+                            c_px.copy_from_slice(&[0, 0, 0, 0]);
+                        }
+                    },
+                );
+            }
+        }
+        return Ok(());
+    }
 
     let prev_buffers: Vec<Vec<u8>> =
         sequence.iter().map(|i| i.pixels.to_rgba8().into_raw()).collect();
@@ -156,6 +196,17 @@ pub fn deconstruct(sequence: &mut [Image]) -> Result<(), MagickError> {
     Ok(())
 }
 
+fn frames_equal(a: &DynamicImage, b: &DynamicImage) -> bool {
+    if a.width() != b.width() || a.height() != b.height() {
+        return false;
+    }
+    match BitPrecision::of(a).max(BitPrecision::of(b)) {
+        BitPrecision::U8 => a.to_rgba8().as_raw() == b.to_rgba8().as_raw(),
+        BitPrecision::U16 => a.to_rgba16().as_raw() == b.to_rgba16().as_raw(),
+        BitPrecision::F32 => a.to_rgba32f().as_raw() == b.to_rgba32f().as_raw(),
+    }
+}
+
 /// Removes consecutive pixel-identical frames and accumulates their delays into the kept frame.
 pub fn remove_dups(sequence: &mut Vec<Image>) -> Result<(), MagickError> {
     if sequence.len() <= 1 {
@@ -164,9 +215,7 @@ pub fn remove_dups(sequence: &mut Vec<Image>) -> Result<(), MagickError> {
     let mut kept: Vec<Image> = Vec::with_capacity(sequence.len());
     for img in sequence.drain(..) {
         if let Some(last) = kept.last_mut()
-            && last.pixels.width() == img.pixels.width()
-            && last.pixels.height() == img.pixels.height()
-            && last.pixels.to_rgba8().as_raw() == img.pixels.to_rgba8().as_raw()
+            && frames_equal(&last.pixels, &img.pixels)
         {
             last.animation.delay_ms =
                 last.animation.delay_ms.saturating_add(img.animation.delay_ms);

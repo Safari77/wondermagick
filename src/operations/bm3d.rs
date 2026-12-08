@@ -1,8 +1,16 @@
-use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image, wm_err};
+use crate::{
+    arg_parse_err::ArgParseErr,
+    error::MagickError,
+    image::Image,
+    operations::pixel_format::{
+        extract_rgb_f32, oklab_to_srgb_arr, srgb_to_oklab_f32, write_rgb_f32,
+    },
+    wm_err,
+};
 use bm3d_core::{Bm3dConfig as CoreConfig, RingRemovalMode, bm3d_ring_artifact_removal};
-use image::{DynamicImage, GenericImageView, Luma, Rgba};
+use image::GenericImageView;
 use ndarray::Array2;
-use oklab::{Oklab, Rgb, oklab_to_srgb, srgb_to_oklab};
+use oklab::Oklab;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bm3dConfig {
@@ -121,69 +129,66 @@ pub fn bm3d(image: &mut Image, config: &Bm3dConfig) -> Result<(), MagickError> {
     let (width, height) = image.pixels.dimensions();
     let w_usize = width as usize;
     let h_usize = height as usize;
+    if w_usize == 0 || h_usize == 0 {
+        return Ok(());
+    }
+
+    let rgb_pixels = extract_rgb_f32(&image.pixels);
 
     // Check if the image is grayscale or color
     if !image.pixels.color().has_color() {
-        // --- GRAYSCALE PATH (1 Channel) ---
-        let input = image.pixels.to_luma8();
+        // --- GRAYSCALE PATH (1 Channel, preserves 8/16-bit and alpha) ---
         let mut luma_arr = Array2::<f32>::zeros((h_usize, w_usize));
-
-        for (x, y, pixel) in input.enumerate_pixels() {
-            luma_arr[[y as usize, x as usize]] = pixel[0] as f32 / 255.0;
+        for y in 0..h_usize {
+            for x in 0..w_usize {
+                luma_arr[[y, x]] = rgb_pixels[y * w_usize + x][0];
+            }
         }
 
         // Grayscale is safe for Anscombe
         let denoised_luma = run_bm3d_channel(&luma_arr, config.sigma_l, config, config.anscombe)?;
 
-        let mut output = image::GrayImage::new(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                let val = (denoised_luma[[y as usize, x as usize]] * 255.0).clamp(0.0, 255.0) as u8;
-                output.put_pixel(x, y, Luma([val]));
-            }
-        }
-        image.pixels = DynamicImage::ImageLuma8(output);
+        let out_rgb: Vec<[f32; 3]> = (0..h_usize * w_usize)
+            .map(|i| {
+                let y = i / w_usize;
+                let x = i % w_usize;
+                let v = denoised_luma[[y, x]].clamp(0.0, 1.0);
+                [v, v, v]
+            })
+            .collect();
+        write_rgb_f32(image, &out_rgb);
     } else {
-        // --- COLOR PATH (Oklab 3-Channel) ---
-        let input = image.pixels.to_rgba8();
-
+        // --- COLOR PATH (Oklab 3-Channel, preserves 8/16/32F bit depth and alpha) ---
         let mut l_arr = Array2::<f32>::zeros((h_usize, w_usize));
         let mut a_arr = Array2::<f32>::zeros((h_usize, w_usize));
         let mut b_arr = Array2::<f32>::zeros((h_usize, w_usize));
 
-        // 1. Convert to Oklab
-        for (x, y, pixel) in input.enumerate_pixels() {
-            let oklab = srgb_to_oklab(Rgb { r: pixel[0], g: pixel[1], b: pixel[2] });
-            l_arr[[y as usize, x as usize]] = oklab.l;
-            a_arr[[y as usize, x as usize]] = oklab.a;
-            b_arr[[y as usize, x as usize]] = oklab.b;
+        for y in 0..h_usize {
+            for x in 0..w_usize {
+                let oklab = srgb_to_oklab_f32(rgb_pixels[y * w_usize + x]);
+                l_arr[[y, x]] = oklab.l;
+                a_arr[[y, x]] = oklab.a;
+                b_arr[[y, x]] = oklab.b;
+            }
         }
 
-        // 2. Denoise independent channels
         // Anscombe only for the Lightness channel.
         let denoise_l = run_bm3d_channel(&l_arr, config.sigma_l, config, config.anscombe)?;
         let denoise_a = run_bm3d_channel(&a_arr, config.sigma_a, config, false)?;
         let denoise_b = run_bm3d_channel(&b_arr, config.sigma_b, config, false)?;
 
-        // 3. Reconstruct Rgba Image
-        let mut output = image::RgbaImage::new(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                let xu = x as usize;
-                let yu = y as usize;
-
-                let srgb = oklab_to_srgb(Oklab {
-                    l: denoise_l[[yu, xu]],
-                    a: denoise_a[[yu, xu]],
-                    b: denoise_b[[yu, xu]],
-                });
-
-                // Preserve original Alpha channel
-                let alpha = input.get_pixel(x, y)[3];
-                output.put_pixel(x, y, Rgba([srgb.r, srgb.g, srgb.b, alpha]));
-            }
-        }
-        image.pixels = DynamicImage::ImageRgba8(output);
+        let out_rgb: Vec<[f32; 3]> = (0..h_usize * w_usize)
+            .map(|i| {
+                let y = i / w_usize;
+                let x = i % w_usize;
+                oklab_to_srgb_arr(Oklab {
+                    l: denoise_l[[y, x]],
+                    a: denoise_a[[y, x]],
+                    b: denoise_b[[y, x]],
+                })
+            })
+            .collect();
+        write_rgb_f32(image, &out_rgb);
     }
 
     Ok(())

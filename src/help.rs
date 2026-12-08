@@ -236,9 +236,63 @@ fn print_list_and_exit(topic: Option<&str>) -> ! {
                 "Options: fit=paper|exact (default paper), bg=paper|uniform (or uniform-bg for colored book covers), size=WxH, aspect=auto|a4|letter|legal|W:H, interp=bicubic|bilinear|nearest, grid=4..128, margin=px, de-shadow, debug=overlay"
             );
         }
+        Some("develop") => {
+            println!("Photo Develop Core operators:");
+            println!(
+                "  -tone           exposure=-5..5, highlights=-100..100, shadows=-100..100, whites=-100..100, blacks=-100..100[, radius=px]"
+            );
+            println!("  -vibrance       amount=-100..100[, skin_protect=0..1]");
+            println!("  -clarity        amount=-100..100[, radius=px]");
+            println!("  -texture        amount=-100..100[, radius=px]");
+            println!("  -dehaze         amount=-100..100[, radius=px]");
+            println!(
+                "  -white-balance  auto | temp=-100..100[, tint=-100..100] | kelvin=2000..12000 | point=X:Y[, radius=px][, strength=0..1]"
+            );
+            println!(
+                "  -color-grade    shadows=H:S[:L], midtones=H:S[:L], highlights=H:S[:L][, balance=-100..100][, blending=0..100]"
+            );
+            println!(
+                "  -curves         s-curve|strong-contrast|matte|faded or rgb|r|g|b|luma:x:y ..."
+            );
+            println!("  -hsl            8-band Hue/Saturation/Luminance mixer");
+            println!("  -bw-mix         8-band hue-targeted black-and-white color mix");
+        }
+        Some("hsl") => {
+            println!("8-band HSL Color Mixer bands:");
+            for b in ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"] {
+                println!("  {b}");
+            }
+            println!("Syntax: band=H:S:L or band.<h|s|l>=V (range -100..=100)");
+        }
+        Some("bw-mix" | "bwmix") => {
+            println!("B&W Color Mix presets:");
+            for p in [
+                "default",
+                "red",
+                "orange",
+                "yellow",
+                "green",
+                "blue",
+                "cyan",
+                "infrared",
+                "portrait",
+                "landscape",
+                "high-contrast",
+            ] {
+                println!("  {p}");
+            }
+            println!(
+                "Overrides: band=-200..=200 (red, orange, yellow, green, aqua, blue, purple, magenta)"
+            );
+        }
+        Some("curves") => {
+            println!("Tone curve presets: s-curve, strong-contrast, matte, faded, linear");
+            println!("Channels: rgb (master), r, g, b, luma");
+            println!("Example: -curves 'rgb:0:15 64:52 192:210 255:245; b:0:20 255:235'");
+        }
         _ => {
             println!(
-                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf, dewarp"
+                "Available -list categories: format, filter, compose, gravity, intent, alpha, resource, smart-crop, mask-shape, lut, pdf, dewarp, develop, hsl, bw-mix, curves"
             );
         }
     }

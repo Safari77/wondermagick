@@ -45,6 +45,7 @@ pub fn connected_components(
     if config.area_threshold > total_pixels {
         let output = GrayImage::from_pixel(width, height, Luma([255]));
         image.pixels = DynamicImage::ImageLuma8(output);
+        image.set_color_type_from_pixels();
         return Ok(());
     }
 
@@ -106,5 +107,6 @@ pub fn connected_components(
     }
 
     image.pixels = DynamicImage::ImageLuma8(output);
+    image.set_color_type_from_pixels();
     Ok(())
 }

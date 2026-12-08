@@ -385,6 +385,7 @@ pub fn quantize(image: &mut Image, config: &QuantizeConfig) -> Result<(), Magick
     let output = RgbImage::from_raw(width as u32, height as u32, out_buf)
         .expect("output buffer size matches dimensions");
     image.pixels = DynamicImage::ImageRgb8(output);
+    image.set_color_type_from_pixels();
     Ok(())
 }
 

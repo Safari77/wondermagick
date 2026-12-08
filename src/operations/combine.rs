@@ -46,8 +46,18 @@ pub fn combine(
             ));
         }
 
-        // Fallback to true color
-        if images.len() <= 3 { image::ColorType::Rgb8 } else { image::ColorType::Rgba8 }
+        // Fallback to true color, preserving the highest input bit depth
+        let max_prec = crate::operations::pixel_format::BitPrecision::max_of(&images);
+        match (max_prec, images.len() <= 3) {
+            (crate::operations::pixel_format::BitPrecision::F32, true) => image::ColorType::Rgb32F,
+            (crate::operations::pixel_format::BitPrecision::F32, false) => {
+                image::ColorType::Rgba32F
+            }
+            (crate::operations::pixel_format::BitPrecision::U16, true) => image::ColorType::Rgb16,
+            (crate::operations::pixel_format::BitPrecision::U16, false) => image::ColorType::Rgba16,
+            (crate::operations::pixel_format::BitPrecision::U8, true) => image::ColorType::Rgb8,
+            (crate::operations::pixel_format::BitPrecision::U8, false) => image::ColorType::Rgba8,
+        }
     } else {
         color
     };

@@ -268,24 +268,46 @@ pub fn encode_apng<W: Write>(
             .unwrap_or(0),
     );
 
-    // Encode every frame uniformly as RGBA8 at canvas dimensions so all frames share the IHDR
-    // pixel format.
+    let use_16bit = modifiers.depth == Some(BitDepth::U16)
+        || (modifiers.depth != Some(BitDepth::U8)
+            && crate::operations::pixel_format::BitPrecision::max_of(images.iter())
+                != crate::operations::pixel_format::BitPrecision::U8);
+
+    // Encode every frame uniformly as RGBA8 or RGBA16 at canvas dimensions so all frames share
+    // the IHDR pixel format.
     let mut encoded_frames: Vec<(Vec<PngChunk>, u32)> = Vec::with_capacity(images.len());
     for (idx, img) in images.iter().enumerate() {
-        let rgba = img.pixels.to_rgba8();
-        let canvas = if rgba.width() == max_w && rgba.height() == max_h {
-            rgba
+        let frame_img = if use_16bit {
+            let rgba16 = img.pixels.to_rgba16();
+            let canvas = if rgba16.width() == max_w && rgba16.height() == max_h {
+                rgba16
+            } else {
+                let mut c = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(
+                    max_w,
+                    max_h,
+                    image::Rgba([0, 0, 0, 0]),
+                );
+                image::imageops::replace(&mut c, &rgba16, 0, 0);
+                c
+            };
+            DynamicImage::ImageRgba16(canvas)
         } else {
-            let mut c = image::RgbaImage::from_pixel(max_w, max_h, image::Rgba([0, 0, 0, 0]));
-            image::imageops::replace(&mut c, &rgba, 0, 0);
-            c
+            let rgba = img.pixels.to_rgba8();
+            let canvas = if rgba.width() == max_w && rgba.height() == max_h {
+                rgba
+            } else {
+                let mut c = image::RgbaImage::from_pixel(max_w, max_h, image::Rgba([0, 0, 0, 0]));
+                image::imageops::replace(&mut c, &rgba, 0, 0);
+                c
+            };
+            DynamicImage::ImageRgba8(canvas)
         };
         let mut frame_buf = Vec::new();
         let mut enc = PngEncoder::new_with_quality(&mut frame_buf, compression, filter);
         if idx == 0 {
             write_metadata(&mut enc, img);
         }
-        wm_try!(DynamicImage::ImageRgba8(canvas).write_with_encoder(enc));
+        wm_try!(frame_img.write_with_encoder(enc));
         let chunks = parse_png_chunks(&frame_buf)?;
         encoded_frames.push((chunks, img.animation.delay_ms.max(1)));
     }

@@ -99,5 +99,6 @@ pub fn prune(image: &mut Image, config: &PruneConfig) -> Result<(), MagickError>
     }
 
     image.pixels = DynamicImage::ImageLuma8(output);
+    image.set_color_type_from_pixels();
     Ok(())
 }

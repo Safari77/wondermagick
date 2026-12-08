@@ -6,9 +6,13 @@ use rayon::prelude::*;
 
 use crate::{
     arg_parse_err::ArgParseErr,
-    arg_parsers::{Color, CropGeometry, Gravity},
+    arg_parsers::{Color, CropGeometry, Filter, Gravity},
     error::MagickError,
     image::Image,
+    operations::{
+        pixel_format::{BitPrecision, from_rgba_f32_raw, to_rgba_f32_raw},
+        resize::resize_to_exact,
+    },
     wm_err,
 };
 
@@ -93,6 +97,66 @@ fn has_transparency(buf: &RgbaImage) -> bool {
     buf.as_raw().as_chunks::<4>().0.iter().any(|px| px[3] < 255)
 }
 
+fn has_transparency_f32(raw: &[f32]) -> bool {
+    raw.as_chunks::<4>().0.iter().any(|px| px[3] < 1.0 - 1e-6)
+}
+
+#[inline]
+fn alpha_over_f32(dst: &mut [f32], src: &[f32]) {
+    let sa = src[3];
+    if sa <= 0.0 {
+        return;
+    }
+    if sa >= 1.0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let da = dst[3];
+    let oa = sa + da * (1.0 - sa);
+    if oa <= 1e-6 {
+        dst.copy_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+        return;
+    }
+    for c in 0..3 {
+        dst[c] = (src[c] * sa + dst[c] * da * (1.0 - sa)) / oa;
+    }
+    dst[3] = oa.clamp(0.0, 1.0);
+}
+
+fn blit_over_f32(
+    canvas: &mut [f32],
+    canvas_dims: (u32, u32),
+    src: &[f32],
+    src_dims: (u32, u32),
+    offset: (i64, i64),
+) {
+    let (cw, ch) = canvas_dims;
+    let (sw, sh) = src_dims;
+    let (ox, oy) = offset;
+    let y0 = oy.max(0) as u32;
+    let y1 = (oy + i64::from(sh)).clamp(0, i64::from(ch)) as u32;
+    let x0 = ox.max(0) as u32;
+    let x1 = (ox + i64::from(sw)).clamp(0, i64::from(cw)) as u32;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let row_stride = (cw as usize) * 4;
+    let src_stride = (sw as usize) * 4;
+    let start = (y0 as usize) * row_stride;
+    let end = (y1 as usize) * row_stride;
+
+    canvas[start..end].par_chunks_exact_mut(row_stride).enumerate().for_each(|(r, dst_row)| {
+        let y = y0 + r as u32;
+        let sy = (i64::from(y) - oy) as usize;
+        for x in x0..x1 {
+            let sx = (i64::from(x) - ox) as usize;
+            let di = (x as usize) * 4;
+            let si = sy * src_stride + sx * 4;
+            alpha_over_f32(&mut dst_row[di..di + 4], &src[si..si + 4]);
+        }
+    });
+}
+
 pub fn append(sequence: &mut Vec<Image>, config: &AppendConfig) -> Result<(), MagickError> {
     if sequence.is_empty() {
         return Err(wm_err!("append/smush requires at least 1 image on the stack"));
@@ -102,26 +166,26 @@ pub fn append(sequence: &mut Vec<Image>, config: &AppendConfig) -> Result<(), Ma
     }
 
     let layers = std::mem::take(sequence);
-    let rgbas: Vec<RgbaImage> = layers.iter().map(|i| i.pixels.to_rgba8()).collect();
+    let precision = BitPrecision::max_of(&layers);
     let spacing = i64::from(config.spacing);
 
     let (canvas_w, canvas_h, offsets): (u32, u32, Vec<(i64, i64)>) = match config.direction {
         AppendDirection::Vertical => {
-            let max_w = rgbas.iter().map(|b| b.width()).max().unwrap_or(1).max(1);
+            let max_w = layers.iter().map(|b| b.pixels.width()).max().unwrap_or(1).max(1);
             let mut y_cursor = 0i64;
             let mut min_y = 0i64;
             let mut max_y = 0i64;
-            let mut raw_offs = Vec::with_capacity(rgbas.len());
-            for (idx, b) in rgbas.iter().enumerate() {
+            let mut raw_offs = Vec::with_capacity(layers.len());
+            for (idx, b) in layers.iter().enumerate() {
                 if idx > 0 {
                     y_cursor += spacing;
                 }
-                let (x, _) =
-                    config.gravity.resolve_offset(max_w, b.height(), b.width(), b.height(), 0, 0);
+                let (bw, bh) = (b.pixels.width(), b.pixels.height());
+                let (x, _) = config.gravity.resolve_offset(max_w, bh, bw, bh, 0, 0);
                 raw_offs.push((x, y_cursor));
                 min_y = min_y.min(y_cursor);
-                max_y = max_y.max(y_cursor + i64::from(b.height()));
-                y_cursor += i64::from(b.height());
+                max_y = max_y.max(y_cursor + i64::from(bh));
+                y_cursor += i64::from(bh);
             }
             let total_h = (max_y - min_y).max(1);
             let total_h_u32 =
@@ -130,21 +194,21 @@ pub fn append(sequence: &mut Vec<Image>, config: &AppendConfig) -> Result<(), Ma
             (max_w, total_h_u32, shifted)
         }
         AppendDirection::Horizontal => {
-            let max_h = rgbas.iter().map(|b| b.height()).max().unwrap_or(1).max(1);
+            let max_h = layers.iter().map(|b| b.pixels.height()).max().unwrap_or(1).max(1);
             let mut x_cursor = 0i64;
             let mut min_x = 0i64;
             let mut max_x = 0i64;
-            let mut raw_offs = Vec::with_capacity(rgbas.len());
-            for (idx, b) in rgbas.iter().enumerate() {
+            let mut raw_offs = Vec::with_capacity(layers.len());
+            for (idx, b) in layers.iter().enumerate() {
                 if idx > 0 {
                     x_cursor += spacing;
                 }
-                let (_, y) =
-                    config.gravity.resolve_offset(b.width(), max_h, b.width(), b.height(), 0, 0);
+                let (bw, bh) = (b.pixels.width(), b.pixels.height());
+                let (_, y) = config.gravity.resolve_offset(bw, max_h, bw, bh, 0, 0);
                 raw_offs.push((x_cursor, y));
                 min_x = min_x.min(x_cursor);
-                max_x = max_x.max(x_cursor + i64::from(b.width()));
-                x_cursor += i64::from(b.width());
+                max_x = max_x.max(x_cursor + i64::from(bw));
+                x_cursor += i64::from(bw);
             }
             let total_w = (max_x - min_x).max(1);
             let total_w_u32 =
@@ -154,6 +218,30 @@ pub fn append(sequence: &mut Vec<Image>, config: &AppendConfig) -> Result<(), Ma
         }
     };
 
+    if precision != BitPrecision::U8 {
+        let bg_f = config.background.to_rgba_f32();
+        let mut canvas = vec![0.0f32; (canvas_w as usize) * (canvas_h as usize) * 4];
+        canvas.par_chunks_exact_mut(4).for_each(|px| px.copy_from_slice(&bg_f));
+        for (layer, (ox, oy)) in layers.iter().zip(offsets) {
+            let src = to_rgba_f32_raw(&layer.pixels);
+            blit_over_f32(
+                &mut canvas,
+                (canvas_w, canvas_h),
+                &src,
+                (layer.pixels.width(), layer.pixels.height()),
+                (ox, oy),
+            );
+        }
+        let strip_alpha = !config.background.has_transparency() && !has_transparency_f32(&canvas);
+        let mut base = layers.into_iter().next().ok_or_else(|| wm_err!("empty sequence"))?;
+        base.pixels = from_rgba_f32_raw(&canvas, canvas_w, canvas_h, precision, strip_alpha)
+            .ok_or_else(|| wm_err!("failed to allocate appended output buffer"))?;
+        base.set_color_type_from_pixels();
+        sequence.push(base);
+        return Ok(());
+    }
+
+    let rgbas: Vec<RgbaImage> = layers.iter().map(|i| i.pixels.to_rgba8()).collect();
     let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba(config.background.to_rgba8()));
     for (img_buf, (ox, oy)) in rgbas.iter().zip(offsets) {
         blit_over(&mut canvas, img_buf, ox, oy);
@@ -330,8 +418,55 @@ pub fn montage(sequence: &mut Vec<Image>, config: &MontageConfig) -> Result<(), 
         .and_then(|v| v.checked_add((rows + 1).saturating_mul(config.gap_y)))
         .ok_or_else(|| wm_err!("montage height overflows u32"))?;
 
-    let mut canvas = RgbaImage::from_pixel(total_w, total_h, Rgba(config.background.to_rgba8()));
+    let precision = BitPrecision::max_of(&layers);
     let capacity = (cols as usize).saturating_mul(rows as usize);
+
+    if precision != BitPrecision::U8 {
+        let bg_f = config.background.to_rgba_f32();
+        let mut canvas = vec![0.0f32; (total_w as usize) * (total_h as usize) * 4];
+        canvas.par_chunks_exact_mut(4).for_each(|px| px.copy_from_slice(&bg_f));
+
+        for (idx, img) in layers.iter().take(capacity).enumerate() {
+            let col = (idx as u32) % cols;
+            let row = (idx as u32) / cols;
+
+            let mut tile = img.pixels.clone();
+            if (config.cell_w.is_some() || config.cell_h.is_some())
+                && (tile.width() != cell_w || tile.height() != cell_h)
+            {
+                let scale = (f64::from(cell_w) / f64::from(tile.width().max(1)))
+                    .min(f64::from(cell_h) / f64::from(tile.height().max(1)));
+                let tw = (f64::from(tile.width()) * scale).round().max(1.0) as u32;
+                let th = (f64::from(tile.height()) * scale).round().max(1.0) as u32;
+                resize_to_exact(&mut tile, tw, th, Some(Filter::Catrom))?;
+            }
+
+            let cell_x =
+                i64::from(config.gap_x) + i64::from(col) * i64::from(cell_w + config.gap_x);
+            let cell_y =
+                i64::from(config.gap_y) + i64::from(row) * i64::from(cell_h + config.gap_y);
+            let (dx, dy) =
+                config.gravity.resolve_offset(cell_w, cell_h, tile.width(), tile.height(), 0, 0);
+            let src = to_rgba_f32_raw(&tile);
+            blit_over_f32(
+                &mut canvas,
+                (total_w, total_h),
+                &src,
+                (tile.width(), tile.height()),
+                (cell_x + dx, cell_y + dy),
+            );
+        }
+
+        let strip_alpha = !config.background.has_transparency() && !has_transparency_f32(&canvas);
+        let mut base = layers.into_iter().next().ok_or_else(|| wm_err!("empty sequence"))?;
+        base.pixels = from_rgba_f32_raw(&canvas, total_w, total_h, precision, strip_alpha)
+            .ok_or_else(|| wm_err!("failed to allocate montage output buffer"))?;
+        base.set_color_type_from_pixels();
+        sequence.push(base);
+        return Ok(());
+    }
+
+    let mut canvas = RgbaImage::from_pixel(total_w, total_h, Rgba(config.background.to_rgba8()));
 
     for (idx, img) in layers.iter().take(capacity).enumerate() {
         let col = (idx as u32) % cols;

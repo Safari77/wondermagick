@@ -178,5 +178,6 @@ pub fn wolf_jolion(image: &mut Image, config: &WolfJolionConfig) -> Result<(), M
     }
 
     image.pixels = DynamicImage::ImageLuma8(output);
+    image.set_color_type_from_pixels();
     Ok(())
 }

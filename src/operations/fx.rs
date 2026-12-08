@@ -1,7 +1,7 @@
 use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image};
 use image::DynamicImage;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FxOperator {
     LessThanEqual,
     GreaterThanEqual,
@@ -96,24 +96,105 @@ pub fn fx(image: &mut Image, config: &FxConfig) -> Result<(), MagickError> {
                 ));
             }
 
-            let mut output = image.pixels.to_rgba8();
-            for pixel in output.pixels_mut() {
-                let condition_met = match config.op {
-                    FxOperator::LessThanEqual => {
-                        pixel[0] <= *cond_r && pixel[1] <= *cond_g && pixel[2] <= *cond_b
-                    }
-                    FxOperator::GreaterThanEqual => {
-                        pixel[0] >= *cond_r && pixel[1] >= *cond_g && pixel[2] >= *cond_b
-                    }
-                };
+            let op = config.op;
+            let cmp_u8 = |r: u8, g: u8, b: u8| match op {
+                FxOperator::LessThanEqual => r <= *cond_r && g <= *cond_g && b <= *cond_b,
+                FxOperator::GreaterThanEqual => r >= *cond_r && g >= *cond_g && b >= *cond_b,
+            };
+            let (c16_r, c16_g, c16_b) =
+                (u16::from(*cond_r) * 257, u16::from(*cond_g) * 257, u16::from(*cond_b) * 257);
+            let (r16_r, r16_g, r16_b) = (
+                u16::from(*replace_r) * 257,
+                u16::from(*replace_g) * 257,
+                u16::from(*replace_b) * 257,
+            );
+            let cmp_u16 = |r: u16, g: u16, b: u16| match op {
+                FxOperator::LessThanEqual => r <= c16_r && g <= c16_g && b <= c16_b,
+                FxOperator::GreaterThanEqual => r >= c16_r && g >= c16_g && b >= c16_b,
+            };
+            let (cf_r, cf_g, cf_b) = (
+                f32::from(*cond_r) / 255.0,
+                f32::from(*cond_g) / 255.0,
+                f32::from(*cond_b) / 255.0,
+            );
+            let (rf_r, rf_g, rf_b) = (
+                f32::from(*replace_r) / 255.0,
+                f32::from(*replace_g) / 255.0,
+                f32::from(*replace_b) / 255.0,
+            );
+            let cmp_f32 = |r: f32, g: f32, b: f32| match op {
+                FxOperator::LessThanEqual => r <= cf_r && g <= cf_g && b <= cf_b,
+                FxOperator::GreaterThanEqual => r >= cf_r && g >= cf_g && b >= cf_b,
+            };
 
-                if condition_met {
-                    pixel[0] = *replace_r;
-                    pixel[1] = *replace_g;
-                    pixel[2] = *replace_b;
+            match &mut image.pixels {
+                DynamicImage::ImageRgb8(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u8(px[0], px[1], px[2]) {
+                            px[0] = *replace_r;
+                            px[1] = *replace_g;
+                            px[2] = *replace_b;
+                        }
+                    }
+                }
+                DynamicImage::ImageRgba8(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u8(px[0], px[1], px[2]) {
+                            px[0] = *replace_r;
+                            px[1] = *replace_g;
+                            px[2] = *replace_b;
+                        }
+                    }
+                }
+                DynamicImage::ImageRgb16(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u16(px[0], px[1], px[2]) {
+                            px[0] = r16_r;
+                            px[1] = r16_g;
+                            px[2] = r16_b;
+                        }
+                    }
+                }
+                DynamicImage::ImageRgba16(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u16(px[0], px[1], px[2]) {
+                            px[0] = r16_r;
+                            px[1] = r16_g;
+                            px[2] = r16_b;
+                        }
+                    }
+                }
+                DynamicImage::ImageRgb32F(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_f32(px[0], px[1], px[2]) {
+                            px[0] = rf_r;
+                            px[1] = rf_g;
+                            px[2] = rf_b;
+                        }
+                    }
+                }
+                DynamicImage::ImageRgba32F(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_f32(px[0], px[1], px[2]) {
+                            px[0] = rf_r;
+                            px[1] = rf_g;
+                            px[2] = rf_b;
+                        }
+                    }
+                }
+                _ => {
+                    let mut output = image.pixels.to_rgba8();
+                    for px in output.pixels_mut() {
+                        if cmp_u8(px[0], px[1], px[2]) {
+                            px[0] = *replace_r;
+                            px[1] = *replace_g;
+                            px[2] = *replace_b;
+                        }
+                    }
+                    image.pixels = DynamicImage::ImageRgba8(output);
+                    image.set_color_type_from_pixels();
                 }
             }
-            image.pixels = DynamicImage::ImageRgba8(output);
         }
         FxMode::Gray { cond, replace } => {
             if is_color {
@@ -122,18 +203,58 @@ pub fn fx(image: &mut Image, config: &FxConfig) -> Result<(), MagickError> {
                 ));
             }
 
-            let mut output = image.pixels.to_luma8();
-            for pixel in output.pixels_mut() {
-                let condition_met = match config.op {
-                    FxOperator::LessThanEqual => pixel[0] <= *cond,
-                    FxOperator::GreaterThanEqual => pixel[0] >= *cond,
-                };
+            let op = config.op;
+            let c16 = u16::from(*cond) * 257;
+            let r16 = u16::from(*replace) * 257;
+            let cmp_u8 = |v: u8| match op {
+                FxOperator::LessThanEqual => v <= *cond,
+                FxOperator::GreaterThanEqual => v >= *cond,
+            };
+            let cmp_u16 = |v: u16| match op {
+                FxOperator::LessThanEqual => v <= c16,
+                FxOperator::GreaterThanEqual => v >= c16,
+            };
 
-                if condition_met {
-                    pixel[0] = *replace;
+            match &mut image.pixels {
+                DynamicImage::ImageLuma8(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u8(px[0]) {
+                            px[0] = *replace;
+                        }
+                    }
+                }
+                DynamicImage::ImageLumaA8(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u8(px[0]) {
+                            px[0] = *replace;
+                        }
+                    }
+                }
+                DynamicImage::ImageLuma16(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u16(px[0]) {
+                            px[0] = r16;
+                        }
+                    }
+                }
+                DynamicImage::ImageLumaA16(buf) => {
+                    for px in buf.pixels_mut() {
+                        if cmp_u16(px[0]) {
+                            px[0] = r16;
+                        }
+                    }
+                }
+                _ => {
+                    let mut output = image.pixels.to_luma8();
+                    for px in output.pixels_mut() {
+                        if cmp_u8(px[0]) {
+                            px[0] = *replace;
+                        }
+                    }
+                    image.pixels = DynamicImage::ImageLuma8(output);
+                    image.set_color_type_from_pixels();
                 }
             }
-            image.pixels = DynamicImage::ImageLuma8(output);
         }
     }
 

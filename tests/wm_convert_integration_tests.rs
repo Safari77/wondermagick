@@ -1618,3 +1618,172 @@ fn test_svg_and_svgz_reading_cli() {
     let small_img = image::open(&small_out).expect("open huge_to_64.png");
     assert_eq!((small_img.width(), small_img.height()), (64, 64));
 }
+
+#[test]
+fn test_16bit_operations_and_encoders_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Create a true 16-bit RGB PNG with non-8-bit values (not multiples of 257)
+    let src16_path = dir.path().join("src16.png");
+    let mut buf16 = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::new(32, 32);
+    for (x, y, px) in buf16.enumerate_pixels_mut() {
+        *px = image::Rgb([
+            (x * 1800 + 137) as u16,
+            (y * 1900 + 211) as u16,
+            (((x + y) * 900) + 509) as u16,
+        ]);
+    }
+    image::DynamicImage::ImageRgb16(buf16).save(&src16_path).expect("save src16.png");
+
+    // 1. 16-bit -> blur + unsharp + grayscale -> stays 16-bit PNG
+    let out_gray16 = dir.path().join("out_gray16.png");
+    let res = Command::new(binary)
+        .args([
+            src16_path.to_str().unwrap(),
+            "-blur",
+            "0x1.0",
+            "-unsharp",
+            "0x1.0+1+0",
+            "-grayscale",
+            "OklabLuminance",
+            out_gray16.to_str().unwrap(),
+        ])
+        .output()
+        .expect("16-bit blur/unsharp/grayscale failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let gray16 = image::open(&out_gray16).expect("open out_gray16.png");
+    assert!(
+        gray16.as_luma16().is_some(),
+        "expected 16-bit Luma16 output, got {:?}",
+        gray16.color()
+    );
+
+    // 2. 16-bit -> JPEG / BMP / TIFF / WebP / AVIF encoding must all succeed without unsupported-color errors
+    for ext in ["jpg", "bmp", "tiff", "webp", "avif"] {
+        let out_path = dir.path().join(format!("encoded.{ext}"));
+        let res = Command::new(binary)
+            .args([src16_path.to_str().unwrap(), out_path.to_str().unwrap()])
+            .output()
+            .expect("encode 16-bit failed");
+        assert!(
+            res.status.success(),
+            "16-bit -> {ext} failed: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let decoded = image::open(&out_path).expect("decode output");
+        assert_eq!((decoded.width(), decoded.height()), (32, 32));
+        if ext == "tiff" {
+            assert!(decoded.as_rgb16().is_some(), "TIFF should preserve 16-bit depth");
+        }
+    }
+
+    // 3. 16-bit multi-frame APNG preserves 16-bit depth
+    let apng_out = dir.path().join("anim16.apng");
+    let res = Command::new(binary)
+        .args([
+            src16_path.to_str().unwrap(),
+            src16_path.to_str().unwrap(),
+            "-delay",
+            "10",
+            apng_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("16-bit APNG failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let apng_first = image::open(&apng_out).expect("open anim16.apng");
+    assert!(
+        apng_first.as_rgba16().is_some() || apng_first.as_rgb16().is_some(),
+        "16-bit APNG should preserve 16-bit depth, got {:?}",
+        apng_first.color()
+    );
+}
+
+#[test]
+fn test_photo_develop_core_and_hsl_mixer_cli() {
+    let _guard = LOCK.lock().unwrap();
+    let binary = env!("CARGO_BIN_EXE_wm-convert");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 16-bit test photo with distinct sky blue (top), foliage green (mid-left), warm skin/orange (mid-right),
+    // and hazy dark shadow (bottom)
+    let photo_path = dir.path().join("photo16.png");
+    let mut buf = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::new(48, 48);
+    for (x, y, px) in buf.enumerate_pixels_mut() {
+        let rgb = if y < 16 {
+            // Sky blue with slight gradient
+            [12000 + (x * 40) as u16, 26000 + (y * 100) as u16, 56000]
+        } else if y < 32 && x < 24 {
+            // Green foliage
+            [14000, 44000 + (x * 120) as u16, 16000]
+        } else if y < 32 {
+            // Warm red/orange subject
+            [56000, 26000 + (y * 80) as u16, 14000]
+        } else {
+            // Dark shadow region with fine texture
+            let d = if (x + y) % 2 == 0 { 1200 } else { 0 };
+            [9000 + d, 9500 + d, 10500 + d]
+        };
+        *px = image::Rgb(rgb);
+    }
+    image::DynamicImage::ImageRgb16(buf).save(&photo_path).expect("save photo16.png");
+
+    // 1. Full Photo Develop Core + HSL Color Mixer chain on 16-bit PNG
+    let developed_path = dir.path().join("developed16.png");
+    let res = Command::new(binary)
+        .args([
+            photo_path.to_str().unwrap(),
+            "-white-balance",
+            "temp=15,tint=5",
+            "-tone",
+            "exposure=0.25,highlights=-30,shadows=40,whites=10,blacks=-5",
+            "-vibrance",
+            "30",
+            "-clarity",
+            "25",
+            "-texture",
+            "20",
+            "-dehaze",
+            "25",
+            "-color-grade",
+            "shadows=215:25,highlights=40:20,balance=5,blending=55",
+            "-curves",
+            "s-curve",
+            "-hsl",
+            "blue.l=-35,blue.s=25,green.h=-15,orange=5:10:10",
+            developed_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("Photo Develop Core CLI failed");
+    assert!(res.status.success(), "stderr: {}", String::from_utf8_lossy(&res.stderr));
+    let developed = image::open(&developed_path).expect("open developed16.png");
+    assert!(
+        developed.as_rgb16().is_some(),
+        "Photo Develop pipeline must preserve 16-bit depth, got {:?}",
+        developed.color()
+    );
+
+    // 2. B&W Color Mix (`-bw-mix red`) darkens blue sky relative to warm red/orange subject, preserving 16-bit
+    let bw_path = dir.path().join("bw_red16.png");
+    let res_bw = Command::new(binary)
+        .args([photo_path.to_str().unwrap(), "-bw-mix", "red", bw_path.to_str().unwrap()])
+        .output()
+        .expect("bw-mix CLI failed");
+    assert!(res_bw.status.success(), "stderr: {}", String::from_utf8_lossy(&res_bw.stderr));
+    let bw = image::open(&bw_path).expect("open bw_red16.png");
+    let bw16 = bw.as_luma16().expect("bw-mix on 16-bit input must output 16-bit Luma16");
+    let sky_luma = bw16.get_pixel(24, 8)[0];
+    let warm_luma = bw16.get_pixel(36, 24)[0];
+    assert!(
+        warm_luma > sky_luma + 10000,
+        "red filter B&W mix should make warm subject ({warm_luma}) much brighter than blue sky ({sky_luma})"
+    );
+
+    // 3. -list develop, hsl, bw-mix, curves
+    for topic in ["develop", "hsl", "bw-mix", "curves"] {
+        let out = Command::new(binary).args(["-list", topic]).output().unwrap();
+        assert!(out.status.success(), "-list {topic} failed");
+        assert!(!out.stdout.is_empty(), "-list {topic} should print help");
+    }
+}

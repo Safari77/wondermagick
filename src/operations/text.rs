@@ -1414,6 +1414,7 @@ fn finish_render(image: &mut Image, pixmap: &Pixmap, precision: SourcePrecision)
             image.pixels = DynamicImage::ImageRgba8(out_rgba);
         }
     }
+    image.set_color_type_from_pixels();
 }
 
 /// Build a blur mask pixmap for a content region of the given size.

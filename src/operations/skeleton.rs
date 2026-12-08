@@ -77,6 +77,7 @@ pub fn skeleton(image: &mut Image) -> Result<(), MagickError> {
     }
 
     image.pixels = DynamicImage::ImageLuma8(output);
+    image.set_color_type_from_pixels();
     Ok(())
 }
 

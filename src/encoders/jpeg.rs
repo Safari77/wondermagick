@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::io::Write;
 use std::str::FromStr;
 
+use image::DynamicImage;
 use image::codecs::jpeg::{ChromaSubsampling, JpegEncoder, PixelDensity, PixelDensityUnit};
 
 use crate::arg_parsers::{DensityUnits, SamplingFactor};
@@ -62,7 +64,17 @@ pub fn encode<W: Write>(
     }
 
     write_metadata(&mut encoder, image);
-    let pixels_to_write = optimize_pixel_format(&image.pixels);
+    let optimized = optimize_pixel_format(&image.pixels);
+    // JPEG only supports 8-bit Luma8 and Rgb8 (no alpha, no 16-bit/32F).
+    let pixels_to_write: Cow<'_, DynamicImage> = match optimized.as_ref() {
+        DynamicImage::ImageLuma8(_) | DynamicImage::ImageRgb8(_) => optimized,
+        DynamicImage::ImageLumaA8(_)
+        | DynamicImage::ImageLuma16(_)
+        | DynamicImage::ImageLumaA16(_) => {
+            Cow::Owned(DynamicImage::ImageLuma8(optimized.to_luma8()))
+        }
+        _ => Cow::Owned(DynamicImage::ImageRgb8(optimized.to_rgb8())),
+    };
     wm_try!(pixels_to_write.write_with_encoder(encoder));
     Ok(())
 }

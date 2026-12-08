@@ -298,7 +298,13 @@ fn encode_inner(
         // TODO: set the metadata generically on all the abstract formats.
         // Requires https://github.com/image-rs/image/pull/2554 or equivalent.
         _ => {
-            let depth_adjusted = apply_bit_depth(&image.pixels, modifiers.depth);
+            let effective_depth = match format {
+                ImageFormat::Bmp | ImageFormat::Qoi | ImageFormat::Ico | ImageFormat::Tga => {
+                    Some(crate::arg_parsers::BitDepth::U8)
+                }
+                _ => modifiers.depth,
+            };
+            let depth_adjusted = apply_bit_depth(&image.pixels, effective_depth);
             wm_try!(optimize_pixel_format(&depth_adjusted).write_to(&mut writer, format))
         }
     }

@@ -3,6 +3,7 @@ mod blur;
 mod combine;
 mod crop;
 mod flip;
+pub(crate) mod pixel_format;
 pub use flip::Axis;
 mod grayscale;
 mod identify;
@@ -77,6 +78,13 @@ mod perspective;
 pub use perspective::PerspectiveConfig;
 mod dewarp;
 pub use dewarp::DewarpConfig;
+mod develop;
+pub use develop::{
+    ClarityConfig, ColorGradeConfig, CurvesConfig, DehazeConfig, TextureConfig, ToneConfig,
+    VibranceConfig, WhiteBalanceConfig,
+};
+mod hsl;
+pub use hsl::{BwMixConfig, HslConfig};
 
 use crate::{
     arg_parsers::{
@@ -154,6 +162,16 @@ pub enum Operation {
     Lut(LutConfig),
     Perspective(PerspectiveConfig),
     Dewarp(DewarpConfig),
+    Tone(ToneConfig),
+    Vibrance(VibranceConfig),
+    Clarity(ClarityConfig),
+    Texture(TextureConfig),
+    Dehaze(DehazeConfig),
+    WhiteBalance(WhiteBalanceConfig),
+    ColorGrade(ColorGradeConfig),
+    Curves(CurvesConfig),
+    Hsl(HslConfig),
+    BwMix(BwMixConfig),
 }
 
 impl Operation {
@@ -230,6 +248,16 @@ impl Operation {
             Operation::Lut(config) => lut::apply_lut(image, config),
             Operation::Perspective(config) => perspective::perspective(image, config),
             Operation::Dewarp(config) => dewarp::dewarp(image, config),
+            Operation::Tone(config) => develop::apply_tone(image, config),
+            Operation::Vibrance(config) => develop::apply_vibrance(image, config),
+            Operation::Clarity(config) => develop::apply_clarity(image, config),
+            Operation::Texture(config) => develop::apply_texture(image, config),
+            Operation::Dehaze(config) => develop::apply_dehaze(image, config),
+            Operation::WhiteBalance(config) => develop::apply_white_balance(image, config),
+            Operation::ColorGrade(config) => develop::apply_color_grade(image, config),
+            Operation::Curves(config) => develop::apply_curves(image, config),
+            Operation::Hsl(config) => hsl::apply_hsl(image, config),
+            Operation::BwMix(config) => hsl::apply_bw_mix(image, config),
         }
     }
 
@@ -332,6 +360,8 @@ impl Operation {
             Dewarp(cfg) => {
                 cfg.background = mods.background.unwrap_or(crate::arg_parsers::Color::WHITE);
             }
+            Tone(_) | Vibrance(_) | Clarity(_) | Texture(_) | Dehaze(_) | WhiteBalance(_)
+            | ColorGrade(_) | Curves(_) | Hsl(_) | BwMix(_) => (),
         }
     }
 }

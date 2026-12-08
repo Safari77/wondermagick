@@ -1,5 +1,8 @@
-use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image};
-use image::{DynamicImage, GrayImage};
+use crate::{
+    arg_parse_err::ArgParseErr, error::MagickError, image::Image,
+    operations::pixel_format::BitPrecision, wm_err,
+};
+use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,6 +128,64 @@ impl MorphologyConfig {
 }
 
 pub fn morphology(image: &mut Image, config: &MorphologyConfig) -> Result<(), MagickError> {
+    if BitPrecision::of(&image.pixels) != BitPrecision::U8 {
+        let input = image.pixels.to_luma16();
+        let (width, height) = input.dimensions();
+        let raw = input.as_raw();
+        let out_raw = match config.method {
+            MorphologyMethod::Erode => {
+                apply_filter_slice(raw, width, height, config, FilterType::Min, u16::MAX, 0)
+            }
+            MorphologyMethod::Dilate => {
+                apply_filter_slice(raw, width, height, config, FilterType::Max, u16::MAX, 0)
+            }
+            MorphologyMethod::Open => {
+                let eroded =
+                    apply_filter_slice(raw, width, height, config, FilterType::Min, u16::MAX, 0);
+                apply_filter_slice(&eroded, width, height, config, FilterType::Max, u16::MAX, 0)
+            }
+            MorphologyMethod::Close => {
+                let dilated =
+                    apply_filter_slice(raw, width, height, config, FilterType::Max, u16::MAX, 0);
+                apply_filter_slice(&dilated, width, height, config, FilterType::Min, u16::MAX, 0)
+            }
+            MorphologyMethod::TopHat => {
+                let eroded =
+                    apply_filter_slice(raw, width, height, config, FilterType::Min, u16::MAX, 0);
+                let opened = apply_filter_slice(
+                    &eroded,
+                    width,
+                    height,
+                    config,
+                    FilterType::Max,
+                    u16::MAX,
+                    0,
+                );
+                subtract_slices_u16(raw, &opened)
+            }
+            MorphologyMethod::BottomHat => {
+                let dilated =
+                    apply_filter_slice(raw, width, height, config, FilterType::Max, u16::MAX, 0);
+                let closed = apply_filter_slice(
+                    &dilated,
+                    width,
+                    height,
+                    config,
+                    FilterType::Min,
+                    u16::MAX,
+                    0,
+                );
+                subtract_slices_u16(&closed, raw)
+            }
+        };
+        image.pixels = DynamicImage::ImageLuma16(
+            ImageBuffer::<Luma<u16>, Vec<u16>>::from_raw(width, height, out_raw)
+                .ok_or_else(|| wm_err!("failed to allocate morphology output buffer"))?,
+        );
+        image.set_color_type_from_pixels();
+        return Ok(());
+    }
+
     let input = image.pixels.to_luma8();
 
     let output = match config.method {
@@ -155,6 +216,7 @@ pub fn morphology(image: &mut Image, config: &MorphologyConfig) -> Result<(), Ma
     };
 
     image.pixels = DynamicImage::ImageLuma8(output);
+    image.set_color_type_from_pixels();
     Ok(())
 }
 
@@ -164,36 +226,35 @@ enum FilterType {
     Max,
 }
 
-fn apply_filter(
-    input: &GrayImage,
+fn apply_filter_slice<T: Copy + Ord + Send + Sync>(
+    input_raw: &[T],
+    width: u32,
+    height: u32,
     config: &MorphologyConfig,
     filter_type: FilterType,
-) -> GrayImage {
-    let (width, height) = input.dimensions();
-    let mut output = GrayImage::new(width, height);
+    max_init: T,
+    min_init: T,
+) -> Vec<T> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let mut output = vec![min_init; width as usize * height as usize];
 
     let half_w = config.kernel_width / 2;
     let half_h = config.kernel_height / 2;
-
-    // Precompute ellipse semi-axis radii squared for the inclusion test.
-    // For a symmetric kernel (half_w == half_h) this reduces to a circle.
     let rw_sq = (half_w * half_w).max(1) as f64;
     let rh_sq = (half_h * half_h).max(1) as f64;
-
     let shape = config.shape;
     let row_len = width as usize;
-    let input_raw = input.as_raw();
 
-    // Process rows in parallel. Each row writes to a disjoint slice of the output buffer
-    // and reads only from the immutable input, so there are no data races.
-    output.as_mut().par_chunks_mut(row_len).enumerate().for_each(|(y_idx, row)| {
+    output.par_chunks_mut(row_len).enumerate().for_each(|(y_idx, row)| {
         let y = y_idx as u32;
         let y_start = y.saturating_sub(half_h);
         let y_end = (y + half_h).min(height - 1);
 
         for x in 0..width {
-            let mut local_min = 255u8;
-            let mut local_max = 0u8;
+            let mut local_min = max_init;
+            let mut local_max = min_init;
 
             let x_start = x.saturating_sub(half_w);
             let x_end = (x + half_w).min(width - 1);
@@ -204,8 +265,6 @@ fn apply_filter(
                     let include = match shape {
                         KernelShape::Square | KernelShape::Rectangle => true,
                         KernelShape::Cross => kx == x || ky == y,
-                        // Ellipse inclusion: (dx/rx)^2 + (dy/ry)^2 <= 1
-                        // When half_w == half_h this is a circle.
                         KernelShape::Circle => {
                             let dx = kx.abs_diff(x) as f64;
                             let dy = ky.abs_diff(y) as f64;
@@ -233,6 +292,20 @@ fn apply_filter(
     });
 
     output
+}
+
+fn subtract_slices_u16(a: &[u16], b: &[u16]) -> Vec<u16> {
+    a.par_iter().zip(b.par_iter()).map(|(&av, &bv)| av.saturating_sub(bv)).collect()
+}
+
+fn apply_filter(
+    input: &GrayImage,
+    config: &MorphologyConfig,
+    filter_type: FilterType,
+) -> GrayImage {
+    let (width, height) = input.dimensions();
+    let raw = apply_filter_slice(input.as_raw(), width, height, config, filter_type, 255u8, 0u8);
+    GrayImage::from_raw(width, height, raw).unwrap_or_else(|| GrayImage::new(width, height))
 }
 
 /// Saturating per-pixel subtraction: result = max(a - b, 0).

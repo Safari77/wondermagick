@@ -12,14 +12,22 @@
 //! Consequently there is a single `sigma` (the luminance noise level) instead of the
 //! per-channel `sigma_l,sigma_a,sigma_b` triple that `-bm3d` uses.
 
-use crate::{arg_parse_err::ArgParseErr, error::MagickError, image::Image, wm_err};
+use crate::{
+    arg_parse_err::ArgParseErr,
+    error::MagickError,
+    image::Image,
+    operations::pixel_format::{
+        extract_rgb_f32, oklab_to_srgb_arr, srgb_to_oklab_f32, write_rgb_f32,
+    },
+    wm_err,
+};
 use bm3d_core::{
     Bm3dDeblurConfig as CoreDeblurConfig, bm3d_deblur, boxcar_psf, estimate_white_noise_sigma,
     gaussian_psf,
 };
-use image::{DynamicImage, GenericImageView, Luma, Rgba};
+use image::GenericImageView;
 use ndarray::Array2;
-use oklab::{Oklab, Rgb, oklab_to_srgb, srgb_to_oklab};
+use oklab::Oklab;
 use std::cmp::Ordering;
 
 /// Upper bound for a PSF standard deviation, in pixels.
@@ -448,70 +456,60 @@ pub fn bm3d_deb(image: &mut Image, config: &Bm3dDebConfig) -> Result<(), MagickE
     let (width, height) = image.pixels.dimensions();
     let w_usize = width as usize;
     let h_usize = height as usize;
+    if w_usize == 0 || h_usize == 0 {
+        return Ok(());
+    }
 
     let psf = config.psf.to_psf();
+    let rgb_pixels = extract_rgb_f32(&image.pixels);
 
     // Check if the image is grayscale or color
     if !image.pixels.color().has_color() {
-        // --- GRAYSCALE PATH ---
-        let input = image.pixels.to_luma8();
+        // --- GRAYSCALE PATH (preserves 8/16-bit and alpha) ---
         let mut luma_arr = Array2::<f32>::zeros((h_usize, w_usize));
-
-        for (x, y, pixel) in input.enumerate_pixels() {
-            luma_arr[[y as usize, x as usize]] = pixel[0] as f32 / 255.0;
+        for y in 0..h_usize {
+            for x in 0..w_usize {
+                luma_arr[[y, x]] = rgb_pixels[y * w_usize + x][0];
+            }
         }
 
         let deblurred = deblur_lightness(&luma_arr, config, &psf)?;
 
-        let mut output = image::GrayImage::new(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                let val = (deblurred[[y as usize, x as usize]] * 255.0).clamp(0.0, 255.0) as u8;
-                output.put_pixel(x, y, Luma([val]));
-            }
-        }
-        image.pixels = DynamicImage::ImageLuma8(output);
+        let out_rgb: Vec<[f32; 3]> = (0..h_usize * w_usize)
+            .map(|i| {
+                let y = i / w_usize;
+                let x = i % w_usize;
+                let v = deblurred[[y, x]].clamp(0.0, 1.0);
+                [v, v, v]
+            })
+            .collect();
+        write_rgb_f32(image, &out_rgb);
     } else {
-        // --- COLOR PATH (Oklab, lightness only) ---
-        let input = image.pixels.to_rgba8();
-
+        // --- COLOR PATH (Oklab, lightness only, preserves 8/16/32F bit depth and alpha) ---
         let mut l_arr = Array2::<f32>::zeros((h_usize, w_usize));
-        // a and b are stored only to be handed straight back to the inverse transform.
         let mut a_arr = Array2::<f32>::zeros((h_usize, w_usize));
         let mut b_arr = Array2::<f32>::zeros((h_usize, w_usize));
 
-        // 1. Convert to Oklab
-        for (x, y, pixel) in input.enumerate_pixels() {
-            let oklab = srgb_to_oklab(Rgb { r: pixel[0], g: pixel[1], b: pixel[2] });
-            l_arr[[y as usize, x as usize]] = oklab.l;
-            a_arr[[y as usize, x as usize]] = oklab.a;
-            b_arr[[y as usize, x as usize]] = oklab.b;
-        }
-
-        // 2. Deblur lightness only. Chroma is untouched, so hue and chroma survive
-        //    exactly; the only color change possible is gamut clipping when a strongly
-        //    brightened or darkened pixel is converted back to sRGB.
-        let deblur_l = deblur_lightness(&l_arr, config, &psf)?;
-
-        // 3. Reconstruct Rgba Image
-        let mut output = image::RgbaImage::new(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                let xu = x as usize;
-                let yu = y as usize;
-
-                let srgb = oklab_to_srgb(Oklab {
-                    l: deblur_l[[yu, xu]],
-                    a: a_arr[[yu, xu]],
-                    b: b_arr[[yu, xu]],
-                });
-
-                // Preserve original Alpha channel
-                let alpha = input.get_pixel(x, y)[3];
-                output.put_pixel(x, y, Rgba([srgb.r, srgb.g, srgb.b, alpha]));
+        for y in 0..h_usize {
+            for x in 0..w_usize {
+                let oklab = srgb_to_oklab_f32(rgb_pixels[y * w_usize + x]);
+                l_arr[[y, x]] = oklab.l;
+                a_arr[[y, x]] = oklab.a;
+                b_arr[[y, x]] = oklab.b;
             }
         }
-        image.pixels = DynamicImage::ImageRgba8(output);
+
+        // Deblur lightness only so hue and chroma are preserved.
+        let deblur_l = deblur_lightness(&l_arr, config, &psf)?;
+
+        let out_rgb: Vec<[f32; 3]> = (0..h_usize * w_usize)
+            .map(|i| {
+                let y = i / w_usize;
+                let x = i % w_usize;
+                oklab_to_srgb_arr(Oklab { l: deblur_l[[y, x]], a: a_arr[[y, x]], b: b_arr[[y, x]] })
+            })
+            .collect();
+        write_rgb_f32(image, &out_rgb);
     }
 
     Ok(())

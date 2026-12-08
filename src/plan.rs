@@ -22,16 +22,17 @@ use crate::{
     operations::Axis,
     operations::{
         AlphaConfig, AlphaMethod, AppendConfig, AppendDirection, Bm3dConfig, Bm3dDebConfig,
-        BorderConfig, BrightnessContrastConfig, CanvasConfig, ClaheConfig, ComposeMethod,
-        CompositeConfig, ConnectedComponentsConfig, DeskewConfig, DespeckleConfig, DewarpConfig,
-        DissolveConfig, ExtentConfig, FxConfig, GammaConfig, LayersMethod, LevelConfig, LutConfig,
+        BorderConfig, BrightnessContrastConfig, BwMixConfig, CanvasConfig, ClaheConfig,
+        ClarityConfig, ColorGradeConfig, ComposeMethod, CompositeConfig, ConnectedComponentsConfig,
+        CurvesConfig, DehazeConfig, DeskewConfig, DespeckleConfig, DewarpConfig, DissolveConfig,
+        ExtentConfig, FxConfig, GammaConfig, HslConfig, LayersMethod, LevelConfig, LutConfig,
         MaskShapeConfig, ModulateConfig, MonochromeConfig, MontageConfig, MorphologyConfig,
         NormalizeBackgroundConfig, OpaqueConfig, Operation, PerspectiveConfig, PhansalkarConfig,
         ProfileConfig, ProfileIntent, PruneConfig, QuantizeConfig, RewriteOperation, RotateConfig,
         RoundCornersConfig, SauvolaConfig, ShaveConfig, SigmoidalContrastConfig, SmartCropConfig,
-        SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TonemapConfig,
-        TransparentConfig, TrimConfig, WatermarkConfig, WolfJolionConfig, parse_delay_ms,
-        parse_loop_count,
+        SpliceConfig, StackOperation, StripProfileConfig, TextConfig, TextureConfig, ToneConfig,
+        TonemapConfig, TransparentConfig, TrimConfig, VibranceConfig, WatermarkConfig,
+        WhiteBalanceConfig, WolfJolionConfig, parse_delay_ms, parse_loop_count,
     },
     wm_try,
 };
@@ -821,6 +822,86 @@ impl ExecutionPlan {
                 let mut config = DewarpConfig::parse_arg(s)?;
                 config.background = self.modifiers.background.unwrap_or(Color::WHITE);
                 self.add_operation(Operation::Dewarp(config));
+            }
+            Arg::Tone => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for tone"))?;
+                let config = ToneConfig::parse_arg(s)?;
+                self.add_operation(Operation::Tone(config));
+            }
+            Arg::Vibrance => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for vibrance"))?;
+                let config = VibranceConfig::parse_arg(s)?;
+                self.add_operation(Operation::Vibrance(config));
+            }
+            Arg::Clarity => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for clarity"))?;
+                let config = ClarityConfig::parse_arg(s)?;
+                self.add_operation(Operation::Clarity(config));
+            }
+            Arg::Texture => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for texture"))?;
+                let config = TextureConfig::parse_arg(s)?;
+                self.add_operation(Operation::Texture(config));
+            }
+            Arg::Dehaze => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for dehaze"))?;
+                let config = DehazeConfig::parse_arg(s)?;
+                self.add_operation(Operation::Dehaze(config));
+            }
+            Arg::WhiteBalance => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for white-balance"))?;
+                let config = WhiteBalanceConfig::parse_arg(s)?;
+                self.add_operation(Operation::WhiteBalance(config));
+            }
+            Arg::ColorGrade => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for color-grade"))?;
+                let config = ColorGradeConfig::parse_arg(s)?;
+                self.add_operation(Operation::ColorGrade(config));
+            }
+            Arg::Curves => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for curves"))?;
+                let config = CurvesConfig::parse_arg(s)?;
+                self.add_operation(Operation::Curves(config));
+            }
+            Arg::Hsl => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for hsl"))?;
+                let config = HslConfig::parse_arg(s)?;
+                self.add_operation(Operation::Hsl(config));
+            }
+            Arg::BwMix => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("invalid UTF-8 for bw-mix"))?;
+                let config = BwMixConfig::parse_arg(s)?;
+                self.add_operation(Operation::BwMix(config));
             }
         };
 

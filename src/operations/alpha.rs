@@ -408,20 +408,54 @@ pub fn alpha(image: &mut Image, config: &AlphaConfig) -> Result<(), MagickError>
             }
         }
         AlphaMethod::Shape => {
-            // Set RGB to -background and copy grayscale luminance into alpha.
-            let mut rgba = image.pixels.to_rgba8();
-            rgba.as_mut().par_chunks_exact_mut(4).for_each(|px| {
-                let y = (0.2126 * f64::from(px[0])
-                    + 0.7152 * f64::from(px[1])
-                    + 0.0722 * f64::from(px[2]))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-                px[0] = bg8[0];
-                px[1] = bg8[1];
-                px[2] = bg8[2];
-                px[3] = y;
-            });
-            image.pixels = DynamicImage::ImageRgba8(rgba);
+            // Set RGB to -background and copy grayscale luminance into alpha, preserving bit depth.
+            let next = match &image.pixels {
+                DynamicImage::ImageLuma16(_)
+                | DynamicImage::ImageLumaA16(_)
+                | DynamicImage::ImageRgb16(_)
+                | DynamicImage::ImageRgba16(_) => {
+                    let mut rgba = image.pixels.to_rgba16();
+                    rgba.as_mut().par_chunks_exact_mut(4).for_each(|px| {
+                        let y = (0.2126 * f64::from(px[0])
+                            + 0.7152 * f64::from(px[1])
+                            + 0.0722 * f64::from(px[2]))
+                        .round()
+                        .clamp(0.0, 65535.0) as u16;
+                        px[0] = bg16[0];
+                        px[1] = bg16[1];
+                        px[2] = bg16[2];
+                        px[3] = y;
+                    });
+                    DynamicImage::ImageRgba16(rgba)
+                }
+                DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+                    let mut rgba = image.pixels.to_rgba32f();
+                    rgba.as_mut().par_chunks_exact_mut(4).for_each(|px| {
+                        let y = (0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]).clamp(0.0, 1.0);
+                        px[0] = bgf[0];
+                        px[1] = bgf[1];
+                        px[2] = bgf[2];
+                        px[3] = y;
+                    });
+                    DynamicImage::ImageRgba32F(rgba)
+                }
+                _ => {
+                    let mut rgba = image.pixels.to_rgba8();
+                    rgba.as_mut().par_chunks_exact_mut(4).for_each(|px| {
+                        let y = (0.2126 * f64::from(px[0])
+                            + 0.7152 * f64::from(px[1])
+                            + 0.0722 * f64::from(px[2]))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                        px[0] = bg8[0];
+                        px[1] = bg8[1];
+                        px[2] = bg8[2];
+                        px[3] = y;
+                    });
+                    DynamicImage::ImageRgba8(rgba)
+                }
+            };
+            image.pixels = next;
         }
         AlphaMethod::Negate => {
             ensure_has_alpha(image);

@@ -156,6 +156,16 @@ pub enum Arg {
     Lut,
     Perspective,
     Dewarp,
+    Tone,
+    Vibrance,
+    Clarity,
+    Texture,
+    Dehaze,
+    WhiteBalance,
+    ColorGrade,
+    Curves,
+    Hsl,
+    BwMix,
 }
 
 impl Arg {
@@ -265,6 +275,16 @@ impl Arg {
             Arg::Lut => true,
             Arg::Perspective => true,
             Arg::Dewarp => true,
+            Arg::Tone => true,
+            Arg::Vibrance => true,
+            Arg::Clarity => true,
+            Arg::Texture => true,
+            Arg::Dehaze => true,
+            Arg::WhiteBalance => true,
+            Arg::ColorGrade => true,
+            Arg::Curves => true,
+            Arg::Hsl => true,
+            Arg::BwMix => true,
         }
     }
 
@@ -503,6 +523,36 @@ impl Arg {
             }
             Arg::Dewarp => {
                 "non-planar document reconstruction (auto|contour|fold|book|mesh[,fit=paper|exact][,bg=paper|uniform|uniform-bg][,size=WxH][,aspect=a4|letter|W:H][,interp=...][,grid=32][,margin=px][,de-shadow][,debug=overlay])"
+            }
+            Arg::Tone => {
+                "Parametric tone controls (exposure=-5..5,highlights=-100..100,shadows=-100..100,whites=-100..100,blacks=-100..100[,radius=px])"
+            }
+            Arg::Vibrance => {
+                "smart skin-tone-protecting Oklch saturation (-100..100 or amount=-100..100[,skin_protect=0..1])"
+            }
+            Arg::Clarity => {
+                "edge-aware midtone local contrast (-100..100 or amount=-100..100[,radius=px])"
+            }
+            Arg::Texture => {
+                "edge-aware fine detail pop or smoothing (-100..100 or amount=-100..100[,radius=px])"
+            }
+            Arg::Dehaze => {
+                "Dark Channel Prior atmospheric haze removal or mist (-100..100 or amount=-100..100[,radius=px])"
+            }
+            Arg::WhiteBalance => {
+                "Bradford chromatic adaptation white balance (auto | temp=-100..100[,tint=-100..100] | kelvin=2000..12000[,tint=...] | point=X:Y[,radius=px][,strength=0..1|0..100%])"
+            }
+            Arg::ColorGrade => {
+                "3-way split toning / color grading (shadows=H:S[:L],midtones=H:S[:L],highlights=H:S[:L][,balance=-100..100][,blending=0..100])"
+            }
+            Arg::Curves => {
+                "monotone cubic spline tone curves (s-curve|strong-contrast|matte|faded or semicolon-separated rgb|r|g|b|luma:x:y ... e.g. 'rgb:0:15 64:52 192:210 255:245; b:0:20 255:235')"
+            }
+            Arg::Hsl => {
+                "8-band HSL Color Mixer (red|orange|yellow|green|aqua|blue|purple|magenta as band=H:S:L or band.<h|s|l>=V, e.g. 'blue.l=-25,blue.s=20,green.h=-15')"
+            }
+            Arg::BwMix => {
+                "hue-targeted black-and-white color mix (default|red|orange|yellow|green|blue|cyan|infrared|portrait|landscape|high-contrast or band=-200..200 overrides, e.g. 'landscape,blue=-70')"
             }
         }
     }

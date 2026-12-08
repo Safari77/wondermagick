@@ -9,10 +9,14 @@ use rayon::prelude::*;
 
 use crate::{
     arg_parse_err::ArgParseErr,
-    arg_parsers::{Color, Geometry, Gravity},
+    arg_parsers::{Color, Filter, Geometry, Gravity},
     error::MagickError,
     image::Image,
-    operations::rotate::rotate_rgba8,
+    operations::{
+        pixel_format::{BitPrecision, from_rgba_f32_raw, to_rgba_f32_raw},
+        resize::resize_to_exact,
+        rotate::{rotate_pixels, rotate_rgba8},
+    },
     wm_err,
 };
 
@@ -406,6 +410,135 @@ fn composite_onto_rgba8(
     );
 }
 
+fn has_varying_alpha_f32(raw: &[f32]) -> bool {
+    raw.as_chunks::<4>().0.iter().any(|px| px[3] < 1.0 - 1e-6)
+}
+
+/// Composites `src` onto `dst` in place in normalized `f32` RGBA precision.
+#[allow(clippy::too_many_arguments)]
+fn composite_onto_rgba_f32(
+    dst: &mut [f32],
+    dw: u32,
+    dh: u32,
+    src: &[f32],
+    sw: u32,
+    sh: u32,
+    ox: i64,
+    oy: i64,
+    method: ComposeMethod,
+    dissolve: Option<DissolveConfig>,
+    mask: Option<(&[f32], u32, u32)>,
+) {
+    if dw == 0 || dh == 0 || sw == 0 || sh == 0 {
+        return;
+    }
+
+    let (src_scale, dst_scale) = match dissolve {
+        Some(d) => (d.src_scale, d.dst_scale),
+        None => (1.0f32, 1.0f32),
+    };
+    let varying_alpha =
+        if method == ComposeMethod::CopyOpacity { has_varying_alpha_f32(src) } else { false };
+
+    let affects_outside = matches!(
+        method,
+        ComposeMethod::Clear
+            | ComposeMethod::Src
+            | ComposeMethod::SrcIn
+            | ComposeMethod::SrcOut
+            | ComposeMethod::DstIn
+            | ComposeMethod::DstAtop
+    ) || dst_scale < 1.0;
+
+    let y_start = if affects_outside { 0 } else { oy.max(0) as u32 };
+    let y_end =
+        if affects_outside { dh } else { (oy + i64::from(sh)).clamp(0, i64::from(dh)) as u32 };
+    if y_start >= y_end {
+        return;
+    }
+
+    let x_start_overlap = ox.max(0) as u32;
+    let x_end_overlap = (ox + i64::from(sw)).clamp(0, i64::from(dw)) as u32;
+
+    let row_stride = (dw as usize) * 4;
+    let src_stride = (sw as usize) * 4;
+    let slice_start = (y_start as usize) * row_stride;
+    let slice_end = (y_end as usize) * row_stride;
+
+    dst[slice_start..slice_end].par_chunks_exact_mut(row_stride).enumerate().for_each(
+        |(row_idx, dst_row)| {
+            let y = y_start + row_idx as u32;
+            let sy_i = i64::from(y) - oy;
+            let row_in_src = sy_i >= 0 && sy_i < i64::from(sh);
+
+            let (x0, x1) = if affects_outside {
+                (0u32, dw)
+            } else if row_in_src {
+                (x_start_overlap, x_end_overlap)
+            } else {
+                return;
+            };
+
+            for x in x0..x1 {
+                let di = (x as usize) * 4;
+                let orig_dst = [dst_row[di], dst_row[di + 1], dst_row[di + 2], dst_row[di + 3]];
+                let d_px = [orig_dst[0], orig_dst[1], orig_dst[2], orig_dst[3] * dst_scale];
+
+                let sx_i = i64::from(x) - ox;
+                let s_px = if row_in_src && sx_i >= 0 && sx_i < i64::from(sw) {
+                    let si = (sy_i as usize) * src_stride + (sx_i as usize) * 4;
+                    [src[si], src[si + 1], src[si + 2], src[si + 3] * src_scale]
+                } else {
+                    [0.0, 0.0, 0.0, 0.0]
+                };
+
+                let mut out = composite_pixel(d_px, s_px, method, varying_alpha);
+
+                if let Some((m_raw, mw, mh)) = mask
+                    && x < mw
+                    && y < mh
+                {
+                    let mi = ((y as usize) * (mw as usize) + (x as usize)) * 4;
+                    let m = 0.2126 * m_raw[mi] + 0.7152 * m_raw[mi + 1] + 0.0722 * m_raw[mi + 2];
+                    for c in 0..4 {
+                        out[c] = orig_dst[c] * (1.0 - m) + out[c] * m;
+                    }
+                }
+
+                dst_row[di] = out[0].clamp(0.0, 1.0);
+                dst_row[di + 1] = out[1].clamp(0.0, 1.0);
+                dst_row[di + 2] = out[2].clamp(0.0, 1.0);
+                dst_row[di + 3] = out[3].clamp(0.0, 1.0);
+            }
+        },
+    );
+}
+
+fn target_dims_for_geometry(sw: u32, sh: u32, geom: Geometry) -> Option<(u32, u32)> {
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let (tw, th) = match (geom.width, geom.height) {
+        (Some(w), Some(h)) => {
+            let scale = (w / f64::from(sw)).min(h / f64::from(sh));
+            (
+                (f64::from(sw) * scale).round().max(1.0) as u32,
+                (f64::from(sh) * scale).round().max(1.0) as u32,
+            )
+        }
+        (Some(w), None) => {
+            let scale = w / f64::from(sw);
+            (w.round().max(1.0) as u32, (f64::from(sh) * scale).round().max(1.0) as u32)
+        }
+        (None, Some(h)) => {
+            let scale = h / f64::from(sh);
+            ((f64::from(sw) * scale).round().max(1.0) as u32, h.round().max(1.0) as u32)
+        }
+        (None, None) => return None,
+    };
+    if tw == sw && th == sh { None } else { Some((tw, th)) }
+}
+
 // -----------------------------------------------------------------------------
 // -composite (RewriteOperation::Composite)
 // -----------------------------------------------------------------------------
@@ -458,9 +591,55 @@ pub fn composite(sequence: &mut Vec<Image>, config: &CompositeConfig) -> Result<
     // Match ImageMagick `convert dst src [mask] -composite`: consume 3 images when exactly 3 are
     // present (dst, src, mask), otherwise consume the top 2 (dst, src).
     let mask_img = if sequence.len() == 3 { sequence.pop() } else { None };
-    let src_img = sequence.pop().ok_or_else(|| wm_err!("missing source image for -composite"))?;
+    let mut src_img =
+        sequence.pop().ok_or_else(|| wm_err!("missing source image for -composite"))?;
     let mut dst_img =
         sequence.pop().ok_or_else(|| wm_err!("missing destination image for -composite"))?;
+
+    let mut precision = BitPrecision::of(&dst_img.pixels).max(BitPrecision::of(&src_img.pixels));
+    if let Some(m) = &mask_img {
+        precision = precision.max(BitPrecision::of(&m.pixels));
+    }
+
+    if precision != BitPrecision::U8 {
+        if let Some(geom) = config.geometry
+            && let Some((tw, th)) =
+                target_dims_for_geometry(src_img.pixels.width(), src_img.pixels.height(), geom)
+        {
+            resize_to_exact(&mut src_img.pixels, tw, th, Some(Filter::Catrom))?;
+        }
+        let (dw, dh) = (dst_img.pixels.width(), dst_img.pixels.height());
+        let (sw, sh) = (src_img.pixels.width(), src_img.pixels.height());
+        let mut dst_f32 = to_rgba_f32_raw(&dst_img.pixels);
+        let src_f32 = to_rgba_f32_raw(&src_img.pixels);
+        let mask_f32 = mask_img
+            .as_ref()
+            .map(|m| (to_rgba_f32_raw(&m.pixels), m.pixels.width(), m.pixels.height()));
+
+        let dx = config.geometry.and_then(|g| g.xoffset).unwrap_or(0.0).round() as i64;
+        let dy = config.geometry.and_then(|g| g.yoffset).unwrap_or(0.0).round() as i64;
+        let (ox, oy) = config.gravity.resolve_offset(dw, dh, sw, sh, dx, dy);
+
+        composite_onto_rgba_f32(
+            &mut dst_f32,
+            dw,
+            dh,
+            &src_f32,
+            sw,
+            sh,
+            ox,
+            oy,
+            config.method,
+            config.dissolve,
+            mask_f32.as_ref().map(|(raw, mw, mh)| (raw.as_slice(), *mw, *mh)),
+        );
+
+        dst_img.pixels = from_rgba_f32_raw(&dst_f32, dw, dh, precision, false)
+            .ok_or_else(|| wm_err!("failed to allocate composited output buffer"))?;
+        dst_img.set_color_type_from_pixels();
+        sequence.push(dst_img);
+        return Ok(());
+    }
 
     let mut dst_rgba = dst_img.pixels.to_rgba8();
     let mut src_rgba = src_img.pixels.to_rgba8();
@@ -510,10 +689,45 @@ pub fn flatten(
     }
 
     let layers = std::mem::take(sequence);
+    let precision = BitPrecision::max_of(&layers);
     let mut first = layers.into_iter();
     let mut base = first.next().ok_or_else(|| wm_err!("no images to flatten"))?;
 
     let (w, h) = (base.pixels.width(), base.pixels.height());
+    if precision != BitPrecision::U8 {
+        let bg_f = background.to_rgba_f32();
+        let mut canvas = vec![0.0f32; (w as usize) * (h as usize) * 4];
+        canvas.par_chunks_exact_mut(4).for_each(|px| px.copy_from_slice(&bg_f));
+
+        let first_f32 = to_rgba_f32_raw(&base.pixels);
+        composite_onto_rgba_f32(&mut canvas, w, h, &first_f32, w, h, 0, 0, method, None, None);
+
+        for layer in first {
+            let (lw, lh) = (layer.pixels.width(), layer.pixels.height());
+            let layer_f32 = to_rgba_f32_raw(&layer.pixels);
+            composite_onto_rgba_f32(
+                &mut canvas,
+                w,
+                h,
+                &layer_f32,
+                lw,
+                lh,
+                0,
+                0,
+                method,
+                None,
+                None,
+            );
+        }
+
+        let strip_alpha = !background.has_transparency() && !has_varying_alpha_f32(&canvas);
+        base.pixels = from_rgba_f32_raw(&canvas, w, h, precision, strip_alpha)
+            .ok_or_else(|| wm_err!("failed to allocate flattened output buffer"))?;
+        base.set_color_type_from_pixels();
+        sequence.push(base);
+        return Ok(());
+    }
+
     let bg_px = Rgba(background.to_rgba8());
     let mut canvas = RgbaImage::from_pixel(w, h, bg_px);
 
@@ -669,8 +883,88 @@ pub fn watermark(sequence: &mut Vec<Image>, config: &WatermarkConfig) -> Result<
         ));
     }
 
-    let mark_img = sequence.pop().ok_or_else(|| wm_err!("missing watermark image"))?;
+    let mut mark_img = sequence.pop().ok_or_else(|| wm_err!("missing watermark image"))?;
     let mut base_img = sequence.pop().ok_or_else(|| wm_err!("missing base image"))?;
+
+    let precision = BitPrecision::of(&base_img.pixels).max(BitPrecision::of(&mark_img.pixels));
+    if precision != BitPrecision::U8 {
+        let (dw, dh) = (base_img.pixels.width(), base_img.pixels.height());
+        if let Some(scale_pct) = config.scale_pct {
+            let target_w = ((f64::from(dw) * scale_pct / 100.0).round() as u32).max(1);
+            let scale = f64::from(target_w) / f64::from(mark_img.pixels.width().max(1));
+            let target_h = ((f64::from(mark_img.pixels.height()) * scale).round() as u32).max(1);
+            resize_to_exact(&mut mark_img.pixels, target_w, target_h, Some(Filter::Catrom))?;
+        } else if let Some(geom) = config.geometry
+            && let Some((tw, th)) =
+                target_dims_for_geometry(mark_img.pixels.width(), mark_img.pixels.height(), geom)
+        {
+            resize_to_exact(&mut mark_img.pixels, tw, th, Some(Filter::Catrom))?;
+        }
+
+        if config.angle.abs() > 1e-6 {
+            rotate_pixels(&mut mark_img, config.angle, Color::TRANSPARENT)?;
+        }
+
+        let (mw, mh) = (mark_img.pixels.width(), mark_img.pixels.height());
+        let mut dst_f32 = to_rgba_f32_raw(&base_img.pixels);
+        let mark_f32 = to_rgba_f32_raw(&mark_img.pixels);
+        let dissolve = Some(DissolveConfig { src_scale: config.opacity, dst_scale: 1.0 });
+
+        if config.tile {
+            let step_x = i64::from(mw.max(1)) + i64::from(config.spacing);
+            let step_y = i64::from(mh.max(1)) + i64::from(config.spacing);
+            let dw_i = i64::from(dw);
+            let dh_i = i64::from(dh);
+
+            let mut row = 0i64;
+            let mut y = 0i64;
+            while y < dh_i {
+                let stagger = if row % 2 == 1 { step_x / 2 } else { 0 };
+                let mut x = -stagger;
+                while x < dw_i {
+                    composite_onto_rgba_f32(
+                        &mut dst_f32,
+                        dw,
+                        dh,
+                        &mark_f32,
+                        mw,
+                        mh,
+                        x,
+                        y,
+                        config.method,
+                        dissolve,
+                        None,
+                    );
+                    x += step_x;
+                }
+                y += step_y;
+                row += 1;
+            }
+        } else {
+            let dx = config.geometry.and_then(|g| g.xoffset).unwrap_or(0.0).round() as i64;
+            let dy = config.geometry.and_then(|g| g.yoffset).unwrap_or(0.0).round() as i64;
+            let (ox, oy) = config.gravity.resolve_offset(dw, dh, mw, mh, dx, dy);
+            composite_onto_rgba_f32(
+                &mut dst_f32,
+                dw,
+                dh,
+                &mark_f32,
+                mw,
+                mh,
+                ox,
+                oy,
+                config.method,
+                dissolve,
+                None,
+            );
+        }
+
+        base_img.pixels = from_rgba_f32_raw(&dst_f32, dw, dh, precision, false)
+            .ok_or_else(|| wm_err!("failed to allocate watermarked output buffer"))?;
+        base_img.set_color_type_from_pixels();
+        sequence.push(base_img);
+        return Ok(());
+    }
 
     let mut dst_rgba = base_img.pixels.to_rgba8();
     let mut mark_rgba = mark_img.pixels.to_rgba8();
