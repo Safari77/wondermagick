@@ -402,7 +402,7 @@ impl Arg {
                 "preferred size and/or offset for compositing ([WxH][+X+Y]; +geometry resets)"
             }
             Arg::Compose => {
-                "set image composite operator (over, multiply, screen, overlay, dst-in, dst-out, difference, dissolve, copy-opacity, ...)"
+                "set image composite operator (over, multiply, screen, overlay, linear-light, vivid-light, pin-light, linear-burn, linear-dodge, hue, saturation, color, luminosity, oklch-hue, oklch-saturation, oklch-color, oklch-luminosity, dst-in, dissolve, copy-opacity, ...)"
             }
             Arg::Dissolve => {
                 "set opacity percentage for -composite (format: src_pct[x dst_pct][%]; +dissolve resets)"
