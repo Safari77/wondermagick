@@ -611,7 +611,7 @@ fn decode_jpeg2000(
     let mut ctx = DecoderContext::default();
     let decoded =
         jp2.decode(&mut ctx).map_err(|e| wm_err!("failed to decode JPEG 2000 image: {e:?}"))?;
-    let data = decoded.data_u8();
+    let data = decoded.data_u8().map_err(|e| wm_err!("failed to decode JPEG 2000 image: {e:?}"))?;
 
     let alloc_err = || wm_err!("failed to build image buffer from decoded JPEG 2000 bitmap");
     let pixels = match (num_color, has_alpha) {
@@ -678,21 +678,10 @@ fn decode_jpeg2000(
 }
 
 #[cfg(feature = "svg")]
-fn shared_svg_fontdb() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
-    static FONTDB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
-        std::sync::OnceLock::new();
-    FONTDB.get_or_init(|| {
-        let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        std::sync::Arc::new(db)
-    })
-}
-
-#[cfg(feature = "svg")]
-fn svg_may_contain_text(bytes: &[u8]) -> bool {
-    is_gzip_bytes(bytes)
-        || bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"<text"))
-        || bytes.windows(8).any(|w| w.eq_ignore_ascii_case(b"<!entity"))
+fn shared_svg_font_resolver() -> &'static resvg::usvg::FontdbResolver {
+    static RESOLVER: std::sync::LazyLock<resvg::usvg::FontdbResolver> =
+        std::sync::LazyLock::new(resvg::usvg::FontdbResolver::system);
+    &RESOLVER
 }
 
 #[cfg(feature = "svg")]
@@ -739,19 +728,16 @@ fn decode_svg(
 ) -> Result<Image, MagickError> {
     const CSS_DEFAULT_DPI: f32 = 96.0;
 
-    let mut usvg_opt = if svg_may_contain_text(bytes) {
-        resvg::usvg::Options {
-            fontdb: std::sync::Arc::clone(shared_svg_fontdb()),
-            ..resvg::usvg::Options::default()
-        }
-    } else {
-        resvg::usvg::Options::default()
+    let usvg_opt = resvg::usvg::Options::default();
+    let mut resolvers = resvg::usvg::Resolvers {
+        font: shared_svg_font_resolver(),
+        ..resvg::usvg::Resolvers::default()
     };
     // Prevent SVGs from reading arbitrary local files via external `<image href="...">`
     // while still supporting inline `data:` URIs.
-    usvg_opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
 
-    let tree = resvg::usvg::Tree::from_data(bytes, &usvg_opt)
+    let tree = resvg::usvg::Tree::from_data(bytes, &usvg_opt, &resolvers)
         .map_err(|e| wm_err!("failed to parse SVG image: {e}"))?;
 
     let (scale_x, scale_y) = match options.density {
