@@ -74,6 +74,7 @@ pub enum Arg {
     Resize,
     Sample,
     Scale,
+    Dcci,
     Strip,
     Thumbnail,
     Unsharp,
@@ -208,6 +209,7 @@ impl Arg {
             Arg::Resize => true,
             Arg::Sample => true,
             Arg::Scale => true,
+            Arg::Dcci => true,
             Arg::Skeleton => false,
             Arg::Strip => false,
             Arg::Thumbnail => true,
@@ -352,6 +354,9 @@ impl Arg {
             Arg::Resize => "resize the image",
             Arg::Sample => "scale image with pixel sampling",
             Arg::Scale => "scale the image",
+            Arg::Dcci => {
+                "upscale image 2x with Directional Cubic Convolution Interpolation ('default', 'threshold[,exponent]', or threshold=1.0..[,exponent=0..20]; uses shared-L1 RGB coupling and premultiplied alpha)"
+            }
             Arg::Strip => "strip image of all profiles and comments",
             Arg::Thumbnail => "create a thumbnail of the image",
             Arg::Unsharp => "sharpen the image",

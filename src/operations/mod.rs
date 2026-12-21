@@ -23,6 +23,8 @@ mod negate;
 mod prune;
 pub use prune::PruneConfig;
 mod despeckle;
+mod dcci;
+pub use dcci::DcciConfig;
 mod resize;
 #[cfg(feature = "svg")]
 pub(crate) use resize::compute_dimensions_for_size;
@@ -109,6 +111,7 @@ pub enum Operation {
     Thumbnail(ResizeGeometry, Option<Filter>),
     Scale(ResizeGeometry),
     Sample(ResizeGeometry),
+    Dcci(DcciConfig),
     CropOnLoad(LoadCropGeometry),
     Crop(CropGeometry),
     Despeckle(DespeckleConfig),
@@ -197,6 +200,7 @@ impl Operation {
             Operation::Thumbnail(geom, filter) => resize::thumbnail(image, geom, *filter),
             Operation::Scale(geom) => resize::scale(image, geom),
             Operation::Sample(geom) => resize::sample(image, geom),
+            Operation::Dcci(config) => dcci::dcci(image, config),
             Operation::CropOnLoad(geom) => crop::crop_on_load(image, geom),
             Operation::Crop(geom) => crop::crop(image, geom),
             Operation::Despeckle(config) => despeckle::despeckle(image, config),
@@ -302,6 +306,7 @@ impl Operation {
             Thumbnail(resize_geometry, _) => *self = Thumbnail(*resize_geometry, mods.filter),
             Scale(_) => (),
             Sample(_) => (),
+            Dcci(_) => (),
             CropOnLoad(_) => (),
             Crop(_) => (),
             Despeckle(_) => (),

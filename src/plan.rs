@@ -25,7 +25,7 @@ use crate::{
         AlphaConfig, AlphaMethod, AppendConfig, AppendDirection, Bm3dConfig, Bm3dDebConfig,
         BorderConfig, BrightnessContrastConfig, BwMixConfig, CanvasConfig, ClaheConfig,
         ClarityConfig, ColorGradeConfig, ComposeMethod, CompositeConfig, ConnectedComponentsConfig,
-        CurvesConfig, DehazeConfig, DeskewConfig, DespeckleConfig, DewarpConfig, DissolveConfig,
+        CurvesConfig, DcciConfig, DehazeConfig, DeskewConfig, DespeckleConfig, DewarpConfig, DissolveConfig,
         ExposureFuseConfig, ExtentConfig, FocusStackConfig, FxConfig, GammaConfig, GrainConfig,
         HalationConfig, HighPassConfig, HslConfig, LayersMethod, LensDistortConfig, LevelConfig,
         LutConfig, MaskShapeConfig, MedianStackConfig, ModulateConfig, MonochromeConfig,
@@ -761,6 +761,14 @@ impl ExecutionPlan {
             }
             Arg::Scale => {
                 self.add_operation(Operation::Scale(ResizeGeometry::try_from(value.unwrap())?))
+            }
+            Arg::Dcci => {
+                let s = value
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| ArgParseErr::with_msg("dcci: value is not valid UTF-8"))?;
+                let config = DcciConfig::parse_arg(s)?;
+                self.add_operation(Operation::Dcci(config));
             }
             Arg::Skeleton => self.add_operation(Operation::Skeleton),
             Arg::Strip => {
